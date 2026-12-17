@@ -7,6 +7,7 @@ import {
   getCommunityTaskQuotaSummary,
   resolveActor,
 } from "./server_ads_predictions.ts";
+import { checkBankSpendingLimit } from "./server_club_bank.ts";
 
 export const RUB_PER_EUR = 105;
 
@@ -3661,7 +3662,7 @@ function finalizeCommunityVisitCommit(
   })();
 }
 
-function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId: string, b: any) {
+function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId: string, b: any, isAdmin = false) {
   const db = ctx.getDb();
   ensureStadiumActivitiesDb(db);
   const tObj = ctx.team(teamId);
@@ -3711,6 +3712,12 @@ function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId:
   const signals = analyzeFreeFormSignals(description, []);
   const aidRub = clamp(Math.round(Number(b.aidRub || 0)), 0, 1_000_000);
   const aidEur = rubToEur(aidRub);
+  if (aidEur > 0 && !isAdmin) {
+    const limCheck = checkBankSpendingLimit(db, teamId, "stadium", aidEur);
+    if (!limCheck.ok) {
+      return { ok: false as const, error: limCheck.error, status: 400 };
+    }
+  }
   const curBudget = Math.round(Number(tObj.budget || 0));
   if (aidEur > 0 && aidEur > Math.max(0, curBudget) + 25_000) {
     return {
@@ -3832,7 +3839,7 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
       const quotaCheck = checkCommunityTaskReadyToExecute(db, req.tid);
       if (!quotaCheck.ok) return ctx.fail(res, quotaCheck.error, 400);
 
-      const v = validateAndBuildVisitInput(ctx, req.tid, req.body || {});
+      const v = validateAndBuildVisitInput(ctx, req.tid, req.body || {}, req.me?.role === "admin");
       if (!v.ok) return ctx.fail(res, v.error, v.status);
 
       const prevDescriptions: string[] = (db.communityActivities || [])
@@ -3943,6 +3950,10 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
       const extraAidRub = clamp(Math.round(Number(b.extraAidRub || 0)), 0, 1_000_000);
       const totalAidRub = clamp(Number(pending.aidRub || 0) + extraAidRub, 0, 1_500_000);
       const totalAidEur = rubToEur(totalAidRub);
+      if (totalAidEur > 0 && req.me?.role !== "admin") {
+        const limCheck = checkBankSpendingLimit(db, req.tid, "stadium", totalAidEur);
+        if (!limCheck.ok) return ctx.fail(res, limCheck.error, 400);
+      }
       const curBudget = Math.round(Number(tObj.budget || 0));
       if (totalAidEur > 0 && totalAidEur > Math.max(0, curBudget) + 25_000) {
         return ctx.fail(
@@ -4010,7 +4021,7 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
       if (!quotaCheck.ok) return ctx.fail(res, quotaCheck.error, 400);
 
       const b = req.body || {};
-      const v = validateAndBuildVisitInput(ctx, req.tid, b);
+      const v = validateAndBuildVisitInput(ctx, req.tid, b, req.me?.role === "admin");
       if (!v.ok) return ctx.fail(res, v.error, v.status);
 
       const userResolution = String(b.userResolution || "").replace(/\s+/g, " ").trim().slice(0, 420);
@@ -4164,9 +4175,13 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
         plan.awayBuyoutPct = 0;
       }
 
-      // Check budget can reasonably cover show & audience costs
+      // Check VLF Bank spending limit and budget can reasonably cover show & audience costs
       const tObj = ctx.team(req.tid);
       const showCostEur = rubToEur(preview.homeShowCostRub + preview.homeOutreachCostRub);
+      if (showCostEur > 0 && req.me?.role !== "admin") {
+        const limCheck = checkBankSpendingLimit(db, req.tid, "stadium", showCostEur);
+        if (!limCheck.ok) return ctx.fail(res, limCheck.error, 400);
+      }
       const budgetEur = Math.round(Number(tObj?.budget || 0));
       if (showCostEur > Math.max(0, budgetEur) + 50_000) {
         return ctx.fail(
@@ -4264,6 +4279,10 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
       const preview = previewMatchdayAttendance(ctx, f, plan);
       const aObj = ctx.team(req.tid);
       const maxOutlayEur = rubToEur(preview.awayBuyoutGrossRub + preview.awayOutreachCostRub);
+      if (maxOutlayEur > 0 && req.me?.role !== "admin") {
+        const limCheck = checkBankSpendingLimit(db, req.tid, "stadium", maxOutlayEur);
+        if (!limCheck.ok) return ctx.fail(res, limCheck.error, 400);
+      }
       const budgetEur = Math.round(Number(aObj?.budget || 0));
       if (maxOutlayEur > Math.max(0, budgetEur) + 50_000) {
         return ctx.fail(

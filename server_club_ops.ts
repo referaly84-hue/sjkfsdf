@@ -35,6 +35,8 @@ export function registerClubOpsModule(app: Express, __srvCtx: any) {
     purgeAllClubFriendlies: { enumerable: true, configurable: true, get: () => purgeAllClubFriendlies },
     refundNtFriendlyIfNeeded: { enumerable: true, configurable: true, get: () => refundNtFriendlyIfNeeded },
     roleMetaFor: { enumerable: true, configurable: true, get: () => roleMetaFor },
+    squadEditRequestView: { enumerable: true, configurable: true, get: () => squadEditRequestView },
+    squadEditRequestsFor: { enumerable: true, configurable: true, get: () => squadEditRequestsFor },
     tryFinalizeFriendly: { enumerable: true, configurable: true, get: () => tryFinalizeFriendly },
     upcomingFriendlyBreaks: { enumerable: true, configurable: true, get: () => upcomingFriendlyBreaks }
   });
@@ -1412,6 +1414,7 @@ __srvCtx.app.get("/api/club", __srvCtx.needClub, async (req, res) => {
     staffSlots: __srvCtx.staffSlots(req.tid),
     staffOffers: __srvCtx.staffOffersFor(req.tid),
     coachRequests: __srvCtx.coachRequestsFor(req.tid),
+    squadEditRequests: squadEditRequestsFor(req.tid),
     coachWatchlist: __srvCtx.enrichClubCoachWatchlist(req.tid, isAdmin),
     family: __srvCtx.sisterIdsOf(req.tid).map((id) => ({ id, name: __srvCtx.tn(id), logo: __srvCtx.teamLogo(id), comp: __srvCtx.team(id)?.comp, compName: __srvCtx.compOf(__srvCtx.team(id)?.comp)?.name || __srvCtx.team(id)?.comp || "" })),
     canSwitchFamily: isAdmin || __srvCtx.isMainClubTeam(req.me?.role === "club" ? __srvCtx.team(req.me.teamId) : null),
@@ -1971,29 +1974,107 @@ __srvCtx.app.post("/api/club/squad/add-batch", __srvCtx.needClub, async (req, re
     __srvCtx.fail(res, err.message);
   }
 });
+function squadEditRequestView(r: any) {
+  const p = __srvCtx.player(r.playerId);
+  return {
+    ...r,
+    clubName: __srvCtx.tn(r.clubId) || r.clubName || "",
+    clubLogo: __srvCtx.teamLogo(r.clubId),
+    playerName: p?.name || r.playerName || "Игрок",
+    currentNation: p?.nation || r.prevNation || "",
+    currentPos: p?.pos || r.prevPos || "",
+    currentAltPositions: p ? __srvCtx.normalizeAltPositions(p.altPositions || [], p.pos) : (Array.isArray(r.prevAltPositions) ? r.prevAltPositions : []),
+    becomesLegionnaire: r.kind === "nation" ? __srvCtx.isLegionnaire({ nation: r.nextNation }) : null,
+    wasLegionnaire: r.kind === "nation" ? __srvCtx.isLegionnaire({ nation: p?.nation || r.prevNation }) : null
+  };
+}
+function squadEditRequestsFor(tid: string) {
+  if (!Array.isArray(__srvCtx.db.squadEditRequests)) __srvCtx.db.squadEditRequests = [];
+  const mine = __srvCtx.db.squadEditRequests.filter((r) => r && r.clubId === tid).map(squadEditRequestView);
+  return {
+    pending: mine.filter((r) => r.status === "pending"),
+    history: mine.filter((r) => r.status !== "pending").slice(0, 15)
+  };
+}
 __srvCtx.app.post("/api/club/squad/nation", __srvCtx.needClub, (req, res) => {
   const p = __srvCtx.player(req.body.playerId);
   if (!p) return __srvCtx.fail(res, "\u0418\u0433\u0440\u043E\u043A \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D");
+  const isAdm = req.me?.role === "admin";
   const inRoster = p.teamId === req.tid;
   const inSquad = __srvCtx.squadOf(req.tid).some((x) => x.id === p.id);
-  if (!inRoster && !inSquad && req.me?.role !== "admin") return __srvCtx.fail(res, "Менять страну можно только у игроков вашего клуба");
+  if (!inRoster && !inSquad && !isAdm) return __srvCtx.fail(res, "Менять страну можно только у игроков вашего клуба");
   const nat = __srvCtx.cleanNation(req.body.nation);
   if (!nat) return __srvCtx.fail(res, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u0441\u0442\u0440\u0430\u043D\u0443");
-  const prev = p.nation;
-  const wasLeg = __srvCtx.isLegionnaire(p);
-  p.nation = nat;
+  const prev = p.nation || "";
+  if (nat === prev) return __srvCtx.fail(res, "У игрока уже указано это гражданство");
   const tm = __srvCtx.team(req.tid);
-  if (tm && (tm.comp === "rpl" || tm.comp === "fnl") && inSquad && !wasLeg && __srvCtx.isLegionnaire(p)) {
-    const limit = __srvCtx.getRplLegionLimit(__srvCtx.S());
-    const legions = __srvCtx.squadOf(req.tid).filter(__srvCtx.isLegionnaire).length;
-    if (legions > limit.inSquad) {
-      p.nation = prev;
-      return __srvCtx.fail(res, `\u0421 \u044D\u0442\u043E\u0439 \u0441\u0442\u0440\u0430\u043D\u043E\u0439 \u0438\u0433\u0440\u043E\u043A \u0441\u0442\u0430\u043D\u0435\u0442 \u043B\u0435\u0433\u0438\u043E\u043D\u0435\u0440\u043E\u043C, \u0430 \u043B\u0438\u043C\u0438\u0442 \u043B\u0435\u0433\u0438\u043E\u043D\u0435\u0440\u043E\u0432 \u0432 \u0437\u0430\u044F\u0432\u043A\u0435 ${tm.comp === "fnl" ? "\u041F\u0435\u0440\u0432\u043E\u0439 \u043B\u0438\u0433\u0438" : "\u0420\u041F\u041B"} \u2014 ${limit.inSquad} (\u043B\u0438\u043C\u0438\u0442 ${limit.label}). \u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0441\u0432\u043E\u0431\u043E\u0434\u0438\u0442\u0435 \u043C\u0435\u0441\u0442\u043E.`);
+  if (!Array.isArray(__srvCtx.db.squadEditRequests)) __srvCtx.db.squadEditRequests = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+
+  if (isAdm) {
+    const wasLeg = __srvCtx.isLegionnaire(p);
+    p.nation = nat;
+    if (tm && (tm.comp === "rpl" || tm.comp === "fnl") && inSquad && !wasLeg && __srvCtx.isLegionnaire(p)) {
+      const limit = __srvCtx.getRplLegionLimit(__srvCtx.S());
+      const legions = __srvCtx.squadOf(req.tid).filter(__srvCtx.isLegionnaire).length;
+      if (legions > limit.inSquad) {
+        p.nation = prev;
+        return __srvCtx.fail(res, `\u0421 \u044D\u0442\u043E\u0439 \u0441\u0442\u0440\u0430\u043D\u043E\u0439 \u0438\u0433\u0440\u043E\u043A \u0441\u0442\u0430\u043D\u0435\u0442 \u043B\u0435\u0433\u0438\u043E\u043D\u0435\u0440\u043E\u043C, \u0430 \u043B\u0438\u043C\u0438\u0442 \u043B\u0435\u0433\u0438\u043E\u043D\u0435\u0440\u043E\u0432 \u0432 \u0437\u0430\u044F\u0432\u043A\u0435 ${tm.comp === "fnl" ? "\u041F\u0435\u0440\u0432\u043E\u0439 \u043B\u0438\u0433\u0438" : "\u0420\u041F\u041B"} \u2014 ${limit.inSquad} (\u043B\u0438\u043C\u0438\u0442 ${limit.label}). \u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0441\u0432\u043E\u0431\u043E\u0434\u0438\u0442\u0435 \u043C\u0435\u0441\u0442\u043E.`);
+      }
+    }
+    for (const oldReq of __srvCtx.db.squadEditRequests) {
+      if (oldReq && oldReq.clubId === req.tid && oldReq.playerId === p.id && oldReq.kind === "nation" && oldReq.status === "pending") {
+        oldReq.status = "cancelled";
+        oldReq.resolvedAt = nowIso;
+        oldReq.rejectReason = "Применено администратором напрямую";
+      }
+    }
+    p.updatedAt = nowIso;
+    __srvCtx.save();
+    return res.json({ ok: 1, pendingApproval: false, nation: p.nation, legionStatus: __srvCtx.getLegionnaireStatus(p), squadEditRequests: squadEditRequestsFor(req.tid) });
+  }
+
+  const dup = __srvCtx.db.squadEditRequests.find(
+    (r) => r && r.clubId === req.tid && r.playerId === p.id && r.kind === "nation" && r.status === "pending" && r.nextNation === nat
+  );
+  if (dup) {
+    return __srvCtx.fail(res, "Запрос на смену гражданства на эту страну уже отправлен и ждёт решения администратора");
+  }
+  for (const oldReq of __srvCtx.db.squadEditRequests) {
+    if (oldReq && oldReq.clubId === req.tid && oldReq.playerId === p.id && oldReq.kind === "nation" && oldReq.status === "pending") {
+      oldReq.status = "cancelled";
+      oldReq.resolvedAt = nowIso;
+      oldReq.rejectReason = "Заменена новой заявкой клуба";
     }
   }
-  p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const reqObj = {
+    id: "sreq_" + __srvCtx.uid(),
+    kind: "nation",
+    clubId: req.tid,
+    clubName: tm?.name || "",
+    playerId: p.id,
+    playerName: p.name,
+    prevNation: prev,
+    nextNation: nat,
+    status: "pending",
+    requestedBy: "club",
+    createdAt: nowIso
+  };
+  __srvCtx.db.squadEditRequests.unshift(reqObj);
   __srvCtx.save();
-  res.json({ ok: 1, nation: p.nation, legionStatus: __srvCtx.getLegionnaireStatus(p) });
+  try {
+    __srvCtx.tg(`🛂 <b>${__srvCtx.esc(tm?.name)}</b>: запрос на смену гражданства игрока <b>${__srvCtx.esc(p.name)}</b> (${__srvCtx.esc(prev || "—")} → <b>${__srvCtx.esc(nat)}</b>). Ожидает одобрения администратора.`);
+  } catch {
+  }
+  res.json({
+    ok: 1,
+    pendingApproval: true,
+    nation: p.nation,
+    legionStatus: __srvCtx.getLegionnaireStatus(p),
+    request: squadEditRequestView(reqObj),
+    squadEditRequests: squadEditRequestsFor(req.tid),
+    message: `Запрос на смену гражданства (${p.name}: ${prev || "—"} → ${nat}) отправлен администратору на одобрение`
+  });
 });
 __srvCtx.app.post("/api/club/squad/positions", __srvCtx.needClub, (req, res) => {
   const p = __srvCtx.player(req.body.playerId);
@@ -2003,18 +2084,102 @@ __srvCtx.app.post("/api/club/squad/positions", __srvCtx.needClub, (req, res) => 
   const isAdm = req.me?.role === "admin";
   if (!inRoster && !inSquad && !isAdm) return __srvCtx.fail(res, "\u041C\u0435\u043D\u044F\u0442\u044C \u043F\u043E\u0437\u0438\u0446\u0438\u0438 \u043C\u043E\u0436\u043D\u043E \u0442\u043E\u043B\u044C\u043A\u043E \u0443 \u0438\u0433\u0440\u043E\u043A\u043E\u0432 \u0432\u0430\u0448\u0435\u0433\u043E \u043A\u043B\u0443\u0431\u0430");
   const rawPos = typeof req.body.pos === "string" ? __srvCtx.normPosCode(req.body.pos) : "";
-  if (rawPos && __srvCtx.CANON_POSES.includes(rawPos)) {
-    if (!isAdm && (p.pos === "\u0412\u0420") !== (rawPos === "\u0412\u0420")) {
-      return __srvCtx.fail(res, "\u041F\u0435\u0440\u0435\u0432\u043E\u0434\u0438\u0442\u044C \u0432\u0440\u0430\u0442\u0430\u0440\u044F \u0432 \u043F\u043E\u043B\u0435\u0432\u044B\u0435 \u0438 \u043D\u0430\u043E\u0431\u043E\u0440\u043E\u0442 \u043C\u043E\u0436\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0430\u0434\u043C\u0438\u043D\u0438\u0441\u0442\u0440\u0430\u0442\u043E\u0440");
-    }
-    p.pos = rawPos;
+  if (rawPos && !__srvCtx.CANON_POSES.includes(rawPos)) return __srvCtx.fail(res, "Некорректная позиция");
+  const nextPos = (rawPos && __srvCtx.CANON_POSES.includes(rawPos)) ? rawPos : p.pos;
+  if (!isAdm && (p.pos === "\u0412\u0420") !== (nextPos === "\u0412\u0420")) {
+    return __srvCtx.fail(res, "\u041F\u0435\u0440\u0435\u0432\u043E\u0434\u0438\u0442\u044C \u0432\u0440\u0430\u0442\u0430\u0440\u044F \u0432 \u043F\u043E\u043B\u0435\u0432\u044B\u0435 \u0438 \u043D\u0430\u043E\u0431\u043E\u0440\u043E\u0442 \u043C\u043E\u0436\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0430\u0434\u043C\u0438\u043D\u0438\u0441\u0442\u0440\u0430\u0442\u043E\u0440");
   }
-  let alts = __srvCtx.normalizeAltPositions(req.body.altPositions !== void 0 ? req.body.altPositions : p.altPositions, p.pos);
-  if (!isAdm && p.pos !== "\u0412\u0420") alts = alts.filter((x) => x !== "\u0412\u0420");
-  p.altPositions = alts;
-  p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const prevAlts = __srvCtx.normalizeAltPositions(p.altPositions || [], p.pos);
+  let nextAlts = __srvCtx.normalizeAltPositions(req.body.altPositions !== void 0 ? req.body.altPositions : p.altPositions, nextPos);
+  if (!isAdm && nextPos !== "\u0412\u0420") nextAlts = nextAlts.filter((x) => x !== "\u0412\u0420");
+  if (!Array.isArray(__srvCtx.db.squadEditRequests)) __srvCtx.db.squadEditRequests = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+
+  if (isAdm) {
+    p.pos = nextPos;
+    p.altPositions = nextAlts;
+    for (const oldReq of __srvCtx.db.squadEditRequests) {
+      if (oldReq && oldReq.clubId === req.tid && oldReq.playerId === p.id && oldReq.kind === "positions" && oldReq.status === "pending") {
+        oldReq.status = "cancelled";
+        oldReq.resolvedAt = nowIso;
+        oldReq.rejectReason = "Применено администратором напрямую";
+      }
+    }
+    p.updatedAt = nowIso;
+    __srvCtx.save();
+    return res.json({ ok: 1, pendingApproval: false, pos: p.pos, altPositions: p.altPositions, squadEditRequests: squadEditRequestsFor(req.tid) });
+  }
+
+  if (nextPos === p.pos && JSON.stringify(nextAlts) === JSON.stringify(prevAlts)) {
+    return __srvCtx.fail(res, "Позиции игрока не изменились");
+  }
+  const dup = __srvCtx.db.squadEditRequests.find(
+    (r) =>
+      r &&
+      r.clubId === req.tid &&
+      r.playerId === p.id &&
+      r.kind === "positions" &&
+      r.status === "pending" &&
+      r.nextPos === nextPos &&
+      JSON.stringify(r.nextAltPositions || []) === JSON.stringify(nextAlts)
+  );
+  if (dup) {
+    return __srvCtx.fail(res, "Запрос на эти позиции игрока уже отправлен и ждёт решения администратора");
+  }
+  for (const oldReq of __srvCtx.db.squadEditRequests) {
+    if (oldReq && oldReq.clubId === req.tid && oldReq.playerId === p.id && oldReq.kind === "positions" && oldReq.status === "pending") {
+      oldReq.status = "cancelled";
+      oldReq.resolvedAt = nowIso;
+      oldReq.rejectReason = "Заменена новой заявкой клуба";
+    }
+  }
+  const tm = __srvCtx.team(req.tid);
+  const reqObj = {
+    id: "sreq_" + __srvCtx.uid(),
+    kind: "positions",
+    clubId: req.tid,
+    clubName: tm?.name || "",
+    playerId: p.id,
+    playerName: p.name,
+    prevPos: p.pos,
+    prevAltPositions: prevAlts,
+    nextPos,
+    nextAltPositions: nextAlts,
+    status: "pending",
+    requestedBy: "club",
+    createdAt: nowIso
+  };
+  __srvCtx.db.squadEditRequests.unshift(reqObj);
   __srvCtx.save();
-  res.json({ ok: 1, pos: p.pos, altPositions: p.altPositions });
+  try {
+    const prevStr = [p.pos, ...prevAlts].join("/");
+    const nextStr = [nextPos, ...nextAlts].join("/");
+    __srvCtx.tg(`🧭 <b>${__srvCtx.esc(tm?.name)}</b>: запрос на смену позиций игрока <b>${__srvCtx.esc(p.name)}</b> (${__srvCtx.esc(prevStr)} → <b>${__srvCtx.esc(nextStr)}</b>). Ожидает одобрения администратора.`);
+  } catch {
+  }
+  res.json({
+    ok: 1,
+    pendingApproval: true,
+    pos: p.pos,
+    altPositions: p.altPositions || [],
+    request: squadEditRequestView(reqObj),
+    squadEditRequests: squadEditRequestsFor(req.tid),
+    message: `Запрос на изменение позиций (${p.name}: ${[nextPos, ...nextAlts].join("/")}) отправлен администратору на одобрение`
+  });
+});
+__srvCtx.app.post("/api/club/squad/edit-cancel", __srvCtx.needClub, (req, res) => {
+  const reqId = String(req.body.requestId || "");
+  if (!Array.isArray(__srvCtx.db.squadEditRequests)) __srvCtx.db.squadEditRequests = [];
+  const list = __srvCtx.db.squadEditRequests.filter((r) => r && r.clubId === req.tid && r.status === "pending" && (!reqId || r.id === reqId));
+  if (!list.length) return __srvCtx.fail(res, "Активный запрос не найден");
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const r of list) {
+    r.status = "cancelled";
+    r.resolvedAt = nowIso;
+    r.rejectReason = "Отозвана клубом";
+  }
+  __srvCtx.save();
+  res.json({ ok: 1, squadEditRequests: squadEditRequestsFor(req.tid), message: "Запрос отозван" });
 });
 __srvCtx.app.post("/api/club/squad/remove", __srvCtx.needClub, (req, res) => {
   const tw = __srvCtx.getTransferWindowState();

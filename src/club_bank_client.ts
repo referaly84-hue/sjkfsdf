@@ -261,6 +261,8 @@ function catIcon(cat: string): string {
       return "🤝";
     case "prizes":
       return "🏆";
+    case "stadium":
+      return "🏟️";
     case "bonuses":
       return "🎯";
     case "logistics":
@@ -466,7 +468,7 @@ async function renderClubBalanceTab(
   const stats = bank.stats || {};
   const health = bank.health || { score: 0, label: "Нет данных", factors: [] };
   const goals: any[] = Array.isArray(bank.goals) ? bank.goals : [];
-  const limits = bank.preferences?.spendingLimits || { transfers: 0, logistics: 0, bonuses: 0 };
+  const limits = bank.preferences?.spendingLimits || { transfers: 0, logistics: 0, bonuses: 0, stadium: 0 };
 
   const filterCutoffMs =
     UI_STATE.period === "7d"
@@ -488,6 +490,7 @@ async function renderClubBalanceTab(
     ["transfers", "Трансферы и контракты", "#2563eb"],
     ["sponsors", "Спонсоры и РФС", "#eab308"],
     ["prizes", "Призовые турниров", "#16a34a"],
+    ["stadium", "Билеты и шоу на стадионе", "#059669"],
     ["bonuses", "Премиальные за матчи", "#0d9488"],
     ["logistics", "Выездная логистика", "#7c3aed"],
     ["fines", "КДК и дисциплина", "#dc2626"],
@@ -1118,6 +1121,7 @@ async function renderClubBalanceTab(
     const trSpent = catSpendMap.transfers || 0;
     const logSpent = catSpendMap.logistics || 0;
     const bonSpent = catSpendMap.bonuses || 0;
+    const stadSpent = catSpendMap.stadium || 0;
     const limitItem = (key: string, label: string, spent: number, lim: number) => {
       const pct = lim > 0 ? Math.min(100, Math.round((spent / lim) * 100)) : 0;
       const over = lim > 0 && spent > lim;
@@ -1147,8 +1151,9 @@ async function renderClubBalanceTab(
             <button type="button" class="btn sm" id="cbk_save_limits">Сохранить лимиты</button>
           </div>
           ${limitItem("transfers", "Трансферы и расторжения контрактов", trSpent, limits.transfers)}
-          ${limitItem("logistics", "Выездная логистика", logSpent, limits.logistics)}
+          ${limitItem("logistics", "Выездная логистика и сборы", logSpent, limits.logistics)}
           ${limitItem("bonuses", "Выплата матчевых премий", bonSpent, limits.bonuses)}
+          ${limitItem("stadium", "Стадион, шоу, билеты и акции", stadSpent, limits.stadium ?? 0)}
         </div>
 
         <div class="cbk-box">
@@ -1512,7 +1517,8 @@ async function renderClubBalanceTab(
       const transfers = Number((cb.querySelector('[data-limit-inp="transfers"]') as HTMLInputElement | null)?.value || 0);
       const logistics = Number((cb.querySelector('[data-limit-inp="logistics"]') as HTMLInputElement | null)?.value || 0);
       const bonuses = Number((cb.querySelector('[data-limit-inp="bonuses"]') as HTMLInputElement | null)?.value || 0);
-      const r = await act(() => api("/club/bank/preferences", withT({ spendingLimits: { transfers, logistics, bonuses } })), "Лимиты расходов обновлены");
+      const stadium = Number((cb.querySelector('[data-limit-inp="stadium"]') as HTMLInputElement | null)?.value || 0);
+      const r = await act(() => api("/club/bank/preferences", withT({ spendingLimits: { transfers, logistics, bonuses, stadium } })), "Лимиты расходов обновлены");
       if (r?.preferences) {
         bank.preferences = r.preferences;
         renderClubBalanceTab(cb, clubData, onRefreshClub, onSwitchTab);

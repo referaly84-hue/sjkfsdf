@@ -5327,6 +5327,7 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
     log: __srvCtx.db.llmlog.slice(-25).reverse(),
     pendingTransferRequestsCount: (__srvCtx.db.transferRequests || []).filter((r) => r.status === "pending").length,
     pendingCoachRequestsCount: (__srvCtx.db.coachRequests || []).filter((r) => r.status === "pending").length,
+    pendingSquadEditRequestsCount: (__srvCtx.db.squadEditRequests || []).filter((r) => r && r.status === "pending").length,
     pendingFriendlyCount: (__srvCtx.db.friendlyRequests || []).filter((r) => r.status === "pending" && r.date >= __srvCtx.todayMsk()).length,
     pendingSeasonTicketsCount: Object.values(__srvCtx.db.clubSeasonTickets || {}).filter((c: any) => c && String(c.season || "") === String(__srvCtx.S()) && c.launched && (c.status === "pending" || !c.status && !(Number(c.soldCount || 0) > 0))).length,
     adErrorsCount: Array.isArray(__srvCtx.db.adErrorLogs) ? __srvCtx.db.adErrorLogs.length : 0,
@@ -8912,6 +8913,108 @@ __srvCtx.app.post("/api/admin/coach-request/respond", __srvCtx.admin, (req, res)
   } catch {
   }
   res.json({ ok: 1, rejected: true, request: __srvCtx.coachRequestView(r), message: "\u0417\u0430\u044F\u0432\u043A\u0430 \u043E\u0442\u043A\u043B\u043E\u043D\u0435\u043D\u0430 \u2014 \u043F\u0440\u0435\u0436\u043D\u0438\u0439 \u0441\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0441\u0442 \u043E\u0441\u0442\u0430\u0451\u0442\u0441\u044F" });
+});
+__srvCtx.app.get("/api/admin/squad-edit-requests", __srvCtx.admin, (req, res) => {
+  const all = (__srvCtx.db.squadEditRequests || []).map(__srvCtx.squadEditRequestView);
+  res.json({
+    pending: all.filter((r) => r.status === "pending"),
+    history: all.filter((r) => r.status !== "pending").slice(0, 40)
+  });
+});
+__srvCtx.app.post("/api/admin/squad-edit-request/respond", __srvCtx.admin, (req, res) => {
+  const { requestId, action, reason, force } = req.body || {};
+  const r = (__srvCtx.db.squadEditRequests || []).find((x) => x && x.id === requestId);
+  if (!r || r.status !== "pending") return __srvCtx.fail(res, "Запрос не найден или уже рассмотрен");
+  const tm = __srvCtx.team(r.clubId);
+  if (!tm) return __srvCtx.fail(res, "Клуб не найден");
+  const p = __srvCtx.player(r.playerId);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  if (!Array.isArray(__srvCtx.db.clubNotifications)) __srvCtx.db.clubNotifications = [];
+
+  if (action === "approve") {
+    if (!p) return __srvCtx.fail(res, "Игрок не найден в базе");
+    const inRoster = p.teamId === r.clubId;
+    const inSquad = __srvCtx.squadOf(r.clubId).some((x) => x.id === p.id);
+    if (!inRoster && !inSquad) {
+      return __srvCtx.fail(res, "Игрок больше не числится в составе этого клуба");
+    }
+    if (r.kind === "nation") {
+      const prevNation = p.nation || "";
+      const wasLeg = __srvCtx.isLegionnaire(p);
+      p.nation = r.nextNation;
+      if (tm && (tm.comp === "rpl" || tm.comp === "fnl") && inSquad && !wasLeg && __srvCtx.isLegionnaire(p) && !force) {
+        const limit = __srvCtx.getRplLegionLimit(__srvCtx.S());
+        const legions = __srvCtx.squadOf(r.clubId).filter(__srvCtx.isLegionnaire).length;
+        if (legions > limit.inSquad) {
+          p.nation = prevNation;
+          return __srvCtx.fail(res, `С этой страной игрок станет легионером, а лимит легионеров в заявке ${tm.comp === "fnl" ? "Первой лиги" : "РПЛ"} — ${limit.inSquad} (лимит ${limit.label}).`);
+        }
+      }
+      p.updatedAt = nowIso;
+    } else if (r.kind === "positions") {
+      if (r.nextPos && __srvCtx.CANON_POSES.includes(r.nextPos)) {
+        p.pos = r.nextPos;
+      }
+      p.altPositions = __srvCtx.normalizeAltPositions(Array.isArray(r.nextAltPositions) ? r.nextAltPositions : p.altPositions, p.pos);
+      p.updatedAt = nowIso;
+    } else {
+      return __srvCtx.fail(res, "Неизвестный тип запроса");
+    }
+    r.status = "approved";
+    r.resolvedAt = nowIso;
+    r.resolvedBy = "admin";
+    const summaryLabel = r.kind === "nation"
+      ? `гражданство ${r.prevNation || "—"} → ${r.nextNation}`
+      : `позиции ${[r.nextPos, ...(r.nextAltPositions || [])].join("/")}`;
+    __srvCtx.db.clubNotifications.unshift({
+      id: "notif_" + __srvCtx.uid(),
+      teamId: r.clubId,
+      type: "squad_edit_request",
+      subtype: "approved",
+      title: `Одобрен запрос по игроку ${p.name}`,
+      message: `Администратор одобрил изменение (${summaryLabel}) для игрока ${p.name}.`,
+      read: false,
+      createdAt: nowIso
+    });
+    if (__srvCtx.db.clubNotifications.length > 500) __srvCtx.db.clubNotifications.length = 500;
+    __srvCtx.save();
+    try {
+      __srvCtx.tg(`✅ Администратор одобрил запрос клуба <b>${__srvCtx.esc(tm.name)}</b> по игроку <b>${__srvCtx.esc(p.name)}</b> (${__srvCtx.esc(summaryLabel)}).`);
+    } catch {
+    }
+    return res.json({
+      ok: 1,
+      approved: true,
+      request: __srvCtx.squadEditRequestView(r),
+      player: { id: p.id, name: p.name, nation: p.nation, pos: p.pos, altPositions: p.altPositions },
+      message: `Запрос одобрен: ${p.name} (${summaryLabel})`
+    });
+  }
+
+  r.status = "rejected";
+  r.resolvedAt = nowIso;
+  r.resolvedBy = "admin";
+  r.rejectReason = __srvCtx.cleanStr(reason, 300) || "Отклонено администратором";
+  const rejLabel = r.kind === "nation"
+    ? `гражданство ${r.prevNation || "—"} → ${r.nextNation}`
+    : `позиции ${[r.nextPos, ...(r.nextAltPositions || [])].join("/")}`;
+  __srvCtx.db.clubNotifications.unshift({
+    id: "notif_" + __srvCtx.uid(),
+    teamId: r.clubId,
+    type: "squad_edit_request",
+    subtype: "rejected",
+    title: `Отклонён запрос по игроку ${p?.name || r.playerName}`,
+    message: `Администратор отклонил запрос (${rejLabel}) для игрока ${p?.name || r.playerName}. Причина: ${r.rejectReason}`,
+    read: false,
+    createdAt: nowIso
+  });
+  if (__srvCtx.db.clubNotifications.length > 500) __srvCtx.db.clubNotifications.length = 500;
+  __srvCtx.save();
+  try {
+    __srvCtx.tg(`❌ Администратор отклонил запрос клуба <b>${__srvCtx.esc(tm.name)}</b> по игроку <b>${__srvCtx.esc(p?.name || r.playerName)}</b> (${__srvCtx.esc(rejLabel)}). Причина: ${__srvCtx.esc(r.rejectReason)}.`);
+  } catch {
+  }
+  res.json({ ok: 1, rejected: true, request: __srvCtx.squadEditRequestView(r), message: "Запрос отклонён — данные игрока остались без изменений" });
 });
 __srvCtx.app.get("/api/admin/staff-offers", __srvCtx.admin, (req, res) => {
   const all = (__srvCtx.db.staffOffers || []).map(__srvCtx.staffOfferView);

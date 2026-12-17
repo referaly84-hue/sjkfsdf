@@ -9,6 +9,368 @@ import { buildStadiumMatchImpact } from "./server_stadium_activities.ts";
 import { buildTeamMatchPsychologyImpact } from "./server_club_drama.ts";
 import { buildCommentatorPromptBlock, buildDisciplinaryProfile, buildMatchFacts, buildRefereeControversyPlan, pubCommentatorBooth, resolveMatchCommentatorBooth } from "./src/broadcast_engine.ts";
 
+function clampStaffNum(v: number, lo: number, hi: number) {
+  return Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
+}
+
+function hashStaffName(str: string) {
+  let h = 2166136261;
+  const s = String(str || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function classifyStaffDomains(member: any, roleMeta?: any) {
+  const role = String(member?.role || "").trim().toLowerCase();
+  const txt = `${member?.roleTitle || roleMeta?.title || ""} ${roleMeta?.desc || ""} ${member?.specialty || ""} ${member?.bio || ""} ${member?.brief || ""} ${member?.style || ""} ${member?.styleTitle || ""} ${member?.styleDesc || ""}`.toLowerCase();
+  const w: Record<string, number> = {
+    head: 0,
+    tactic: 0,
+    gk: 0,
+    recovery: 0,
+    medical: 0,
+    setPieces: 0,
+    att: 0,
+    def: 0,
+    poss: 0,
+    tempo: 0,
+    scout: 0,
+    mental: 0
+  };
+  let knownStandard = true;
+  if (role === "head") {
+    w.head += 1.0; w.tactic += 0.7; w.att += 0.2; w.def += 0.2; w.poss += 0.4; w.recovery += 0.1;
+  } else if (role === "assistant") {
+    w.tactic += 0.85; w.def += 0.25; w.att += 0.2; w.poss += 0.25; w.recovery += 0.1;
+  } else if (role === "gk") {
+    w.gk += 1.0; w.def += 0.75;
+  } else if (role === "fitness") {
+    w.recovery += 1.0; w.tempo += 0.8; w.def += 0.15;
+  } else if (role === "doctor") {
+    w.recovery += 0.95; w.medical += 1.0; w.def += 0.1;
+  } else if (role === "set_pieces") {
+    w.setPieces += 1.0; w.att += 0.55; w.def += 0.4;
+  } else if (role === "attack") {
+    w.att += 1.0; w.tempo += 0.25;
+  } else if (role === "analyst") {
+    w.tactic += 0.8; w.poss += 0.75; w.def += 0.35; w.att += 0.25;
+  } else if (role === "scout") {
+    w.scout += 0.85; w.tactic += 0.45; w.att += 0.2; w.def += 0.2;
+  } else {
+    knownStandard = false;
+  }
+
+  let matchedKeyword = false;
+  if (/(физ|вынослив|кондиц|скорост|бег|реабил|физио|масс|восстанов|нутриц|диет|травм|врач|медик|доктор)/.test(txt)) {
+    w.recovery += knownStandard ? 0.15 : 0.72;
+    w.medical += knownStandard ? 0.1 : 0.55;
+    w.tempo += knownStandard ? 0.1 : 0.35;
+    matchedKeyword = true;
+  }
+  if (/(вратар|голкипер|сейв|реакц)/.test(txt)) {
+    w.gk += knownStandard ? 0.15 : 0.85;
+    w.def += knownStandard ? 0.1 : 0.6;
+    matchedKeyword = true;
+  }
+  if (/(стандарт|углов|штрафн|аут|пенальт)/.test(txt)) {
+    w.setPieces += knownStandard ? 0.2 : 0.85;
+    w.att += knownStandard ? 0.1 : 0.45;
+    w.def += knownStandard ? 0.08 : 0.35;
+    matchedKeyword = true;
+  }
+  if (/(атак|напад|форвард|удар|завершен|гол|креатив|финт|реализац|вскрыт|инсайд)/.test(txt)) {
+    w.att += knownStandard ? 0.18 : 0.85;
+    w.tempo += knownStandard ? 0.08 : 0.25;
+    matchedKeyword = true;
+  }
+  if (/(оборон|защит|прессинг|компактн|перехват|подстрахов|блок|отбор)/.test(txt)) {
+    w.def += knownStandard ? 0.18 : 0.78;
+    w.tactic += knownStandard ? 0.1 : 0.35;
+    matchedKeyword = true;
+  }
+  if (/(аналит|видео|xg|статист|данные|разбор|соперник|тактик|методол|контроль мяч|комбинац)/.test(txt)) {
+    w.tactic += knownStandard ? 0.15 : 0.75;
+    w.poss += knownStandard ? 0.15 : 0.6;
+    matchedKeyword = true;
+  }
+  if (/(психолог|ментал|мотивац|атмосфер|лидер|сплоч|раздевал|коммуникац)/.test(txt)) {
+    w.mental += knownStandard ? 0.2 : 0.85;
+    w.tactic += knownStandard ? 0.08 : 0.35;
+    w.recovery += knownStandard ? 0.05 : 0.2;
+    matchedKeyword = true;
+  }
+  if (/(скаут|селекц|поиск|талант|молод)/.test(txt)) {
+    w.scout += knownStandard ? 0.15 : 0.75;
+    w.tactic += knownStandard ? 0.08 : 0.3;
+    matchedKeyword = true;
+  }
+  if (!knownStandard && !matchedKeyword) {
+    w.tactic += 0.55;
+    w.poss += 0.3;
+    w.mental += 0.35;
+  }
+  return w;
+}
+
+export function scoreStaffSpecialist(member: any, opts?: { roleMeta?: any; bannedNames?: Set<string> }) {
+  const role = String(member?.role || (member ? "head" : "")).trim() || "head";
+  const name = String(member?.name || "").trim();
+  const isVacant = !member || !name || String(member?.id || "").startsWith("none_");
+  if (isVacant) {
+    return {
+      occupied: false,
+      role,
+      roleTitle: member?.roleTitle || opts?.roleMeta?.title || role,
+      name: name || "Не назначен",
+      reputation: 0,
+      quality: 0,
+      recoveryQuality: 0,
+      effRating: 0,
+      isBanned: false,
+      domains: classifyStaffDomains(null),
+      focusLabels: [] as string[]
+    };
+  }
+  const bioStr = String(member.bio || member.styleDesc || "").trim();
+  const specStr = String(member.specialty || "").trim();
+  const briefStr = String(member.brief || "").trim();
+  const explicitRep = Number(member.reputation || 0);
+  const nameJitter = (hashStaffName(name + "|" + role) % 7) - 3; // -3..+3 deterministic personal variance
+  let rep = explicitRep > 0
+    ? clampStaffNum(explicitRep, 25, 99)
+    : (member.pending ? 55 : 64)
+      + (member.verified ? 6 : 0)
+      + (bioStr.length >= 25 ? 5 : 0)
+      + (specStr.length >= 12 ? 4 : 0)
+      + (briefStr.length >= 10 ? 3 : 0)
+      + nameJitter;
+  rep = clampStaffNum(Math.round(rep), 35, 99);
+
+  const repFactor = clampStaffNum((rep - 45) / 50, 0, 1.08);
+  let depthBonus = 0;
+  if (member.verified || (!member.pending && (bioStr.length >= 15 || specStr.length >= 10))) depthBonus += 0.07;
+  if (specStr.length >= 10) depthBonus += 0.04;
+  if (bioStr.length >= 25) depthBonus += 0.05;
+  if (briefStr.length >= 8) depthBonus += 0.04;
+  if (member.pending) depthBonus -= 0.08;
+
+  const ageN = Number(member.age || 0);
+  const expBonus = ageN >= 40 && ageN <= 68 ? 0.05 : ageN >= 33 ? 0.02 : ageN > 0 && ageN < 29 ? -0.03 : 0;
+
+  const isBanned = !!(opts?.bannedNames && opts.bannedNames.has(name.toLowerCase()));
+  const baseQuality = clampStaffNum(0.32 + repFactor * 0.72 + depthBonus + expBonus, 0.25, 1.38);
+  const quality = +(baseQuality * (isBanned ? 0.45 : 1.0)).toFixed(3);
+  const recoveryQuality = +(baseQuality * (isBanned ? 0.75 : 1.0)).toFixed(3);
+  const effRating = Math.round(clampStaffNum(38 + baseQuality * 43, 35, 99));
+  const domains = classifyStaffDomains({ ...member, role }, opts?.roleMeta);
+
+  const focusLabels: string[] = [];
+  if (domains.gk >= 0.6) focusLabels.push("вратари");
+  if (domains.recovery >= 0.5 || domains.medical >= 0.5) focusLabels.push("физика/восстановление");
+  if (domains.setPieces >= 0.5) focusLabels.push("стандарты");
+  if (domains.att >= 0.5) focusLabels.push("атака");
+  if (domains.def >= 0.5) focusLabels.push("оборона");
+  if (domains.tactic >= 0.5 || domains.poss >= 0.5) focusLabels.push("тактика/аналитика");
+  if (domains.mental >= 0.5) focusLabels.push("психология");
+  if (domains.scout >= 0.5) focusLabels.push("скаутинг");
+
+  return {
+    occupied: true,
+    role,
+    roleTitle: member.roleTitle || opts?.roleMeta?.title || role,
+    name,
+    reputation: rep,
+    quality,
+    recoveryQuality,
+    effRating,
+    isBanned,
+    domains,
+    focusLabels
+  };
+}
+
+export function computeStaffTeamImpact(
+  input: any,
+  opts?: { db?: any; coach?: any; staff?: any[]; bannedNames?: any; customRoles?: any[]; roleMetaMap?: Record<string, any> }
+) {
+  const dbRef = opts?.db;
+  const tid = typeof input === "string" ? input : null;
+  const rawCoach = opts?.coach !== undefined
+    ? opts.coach
+    : (tid ? null : input?.coach);
+  const rawStaffList: any[] = Array.isArray(opts?.staff)
+    ? opts.staff
+    : Array.isArray(input?.staff)
+      ? input.staff
+      : (tid && Array.isArray(dbRef?.staff) ? dbRef.staff.filter((s: any) => s && s.teamId === tid) : []);
+
+  const banSet = new Set<string>();
+  const addBans = (src: any) => {
+    if (!src) return;
+    if (src instanceof Set) {
+      for (const x of src) banSet.add(String(x).toLowerCase());
+    } else if (Array.isArray(src)) {
+      for (const b of src) {
+        const nm = typeof b === "string" ? b.split("(")[0].trim() : String(b?.name || "").trim();
+        if (nm) banSet.add(nm.toLowerCase());
+      }
+    }
+  };
+  addBans(opts?.bannedNames);
+  if (input && typeof input === "object" && input.bannedNames) addBans(input.bannedNames);
+
+  const customRoles = Array.isArray(opts?.customRoles)
+    ? opts.customRoles
+    : (tid && Array.isArray(dbRef?.staffRoles) ? dbRef.staffRoles.filter((r: any) => r && r.teamId === tid) : []);
+  const customMetaByRole = new Map<string, any>(customRoles.map((r: any) => [String(r.id), r]));
+
+  const members: any[] = [];
+  const staffHead = rawStaffList.find((s) => s && s.role === "head");
+  if (rawCoach && rawCoach.name && !String(rawCoach.id || "").startsWith("none_")) {
+    const mergedHead = {
+      ...(staffHead || {}),
+      ...rawCoach,
+      role: "head",
+      roleTitle: staffHead?.roleTitle || "Главный тренер",
+      reputation: Number(rawCoach.reputation || staffHead?.reputation || 0),
+      bio: rawCoach.styleDesc || staffHead?.bio || "",
+      specialty: staffHead?.specialty || rawCoach.styleTitle || rawCoach.tactic || "",
+      brief: staffHead?.brief || ""
+    };
+    members.push(mergedHead);
+  } else if (staffHead) {
+    members.push(staffHead);
+  }
+  for (const m of rawStaffList) {
+    if (!m || m.role === "head") continue;
+    members.push(m);
+  }
+
+  const headVacant = Boolean(
+    (!rawCoach || !rawCoach.name || String(rawCoach.id || "").startsWith("none_")) && !staffHead
+  );
+
+  const scored = members.map((m) =>
+    scoreStaffSpecialist(m, {
+      roleMeta: opts?.roleMetaMap?.[m.role] || customMetaByRole.get(String(m.role)),
+      bannedNames: banSet
+    })
+  ).filter((x) => x.occupied);
+
+  let rawRec = 0;
+  let rawPower = headVacant ? -0.25 : 0;
+  let rawAtt = 0;
+  let rawDef = 0;
+  let rawPoss = 0;
+  let rawTempo = 0;
+
+  let customCount = 0;
+  let hasHead = false;
+  let headRating = 0;
+  let headBanned = false;
+
+  for (const sp of scored) {
+    const d = sp.domains;
+    const q = sp.quality;
+    const rq = sp.recoveryQuality;
+    const isStandard = ["head", "assistant", "gk", "fitness", "doctor", "set_pieces", "attack", "analyst", "scout"].includes(sp.role);
+    const dim = isStandard ? 1.0 : (1 / Math.sqrt(++customCount));
+
+    if (sp.role === "head") {
+      hasHead = true;
+      headRating = sp.effRating;
+      headBanned = sp.isBanned;
+      rawPower += (q - 0.35) * 0.68;
+      rawAtt += d.att * q * 0.12;
+      rawDef += d.def * q * 0.12;
+      rawPoss += d.poss * q * 1.15;
+      rawTempo += q * 0.012;
+      rawRec += d.recovery * rq * 0.18;
+    } else if (sp.role === "fitness") {
+      rawRec += rq * 0.92;
+      rawTempo += q * 0.025;
+      rawDef += q * 0.05;
+      rawPower += q * 0.06;
+    } else if (sp.role === "doctor") {
+      rawRec += rq * 0.85;
+      rawDef += q * 0.04;
+      rawPower += q * 0.05;
+    } else if (sp.role === "gk") {
+      rawDef += q * 0.15;
+      rawPower += q * 0.08;
+    } else if (sp.role === "attack") {
+      rawAtt += q * 0.16;
+      rawTempo += q * 0.012;
+      rawPower += q * 0.08;
+    } else if (sp.role === "set_pieces") {
+      rawAtt += q * 0.11;
+      rawDef += q * 0.09;
+      rawPower += q * 0.07;
+    } else if (sp.role === "analyst") {
+      rawPower += q * 0.13;
+      rawPoss += q * 0.95;
+      rawDef += q * 0.08;
+      rawAtt += q * 0.05;
+    } else if (sp.role === "assistant") {
+      rawPower += q * (headBanned ? 0.18 : 0.11);
+      rawDef += q * 0.07;
+      rawAtt += q * 0.05;
+      rawPoss += q * 0.45;
+      rawRec += d.recovery * rq * 0.15;
+    } else if (sp.role === "scout") {
+      rawPower += q * 0.10;
+      rawDef += q * 0.04;
+      rawAtt += q * 0.04;
+    } else {
+      // Custom role (c_*) or specialist role — dynamic weighted impact across domains!
+      rawRec += (d.recovery * 0.48 + d.medical * 0.25) * rq * dim;
+      rawPower += (d.tactic * 0.10 + d.mental * 0.11 + d.scout * 0.08 + 0.04) * q * dim;
+      rawAtt += (d.att * 0.12 + d.setPieces * 0.09) * q * dim;
+      rawDef += (d.def * 0.12 + d.gk * 0.12 + d.setPieces * 0.07) * q * dim;
+      rawPoss += (d.poss * 0.8 + d.tactic * 0.35) * q * dim;
+      rawTempo += (d.tempo * 0.018 + d.att * 0.008) * q * dim;
+    }
+  }
+
+  const recoveryPerDayBonus = +clampStaffNum(rawRec, 0, 2.85).toFixed(2);
+  const powerMod = +clampStaffNum(rawPower, -0.35, 1.35).toFixed(3);
+  const attMod = +clampStaffNum(rawAtt, -0.05, 0.42).toFixed(3);
+  const defMod = +clampStaffNum(rawDef, -0.05, 0.42).toFixed(3);
+  const possMod = +clampStaffNum(rawPoss, -1.0, 3.8).toFixed(2);
+  const tempoMod = +clampStaffNum(rawTempo, -0.02, 0.07).toFixed(3);
+
+  const avgRating = scored.length
+    ? Math.round(scored.reduce((s, x) => s + x.effRating, 0) / scored.length)
+    : 0;
+
+  const summaryParts: string[] = [];
+  if (headVacant || !hasHead) summaryParts.push("главный тренер не назначен (просадка управляемости)");
+  else summaryParts.push(`главный тренер: уровень ${headRating}/100${headBanned ? " [ДИСКВАЛИФИКАЦИЯ]" : ""}`);
+  if (scored.length) summaryParts.push(`штаб ${scored.length} спец. (ср. уровень ${avgRating}/100)`);
+  if (recoveryPerDayBonus > 0.15) summaryParts.push(`восстановление +${recoveryPerDayBonus}/дн.`);
+  if (attMod >= 0.12) summaryParts.push(`акцент на атаку/стандарты (+${Math.round(attMod * 100)}%)`);
+  if (defMod >= 0.12) summaryParts.push(`организация обороны/вратарей (+${Math.round(defMod * 100)}%)`);
+  if (possMod >= 0.8) summaryParts.push(`контроль игры и разбор соперника (+${possMod.toFixed(1)}% владения)`);
+
+  return {
+    staffCount: scored.length,
+    headVacant,
+    headRating,
+    avgRating,
+    recoveryPerDayBonus,
+    powerMod,
+    attMod,
+    defMod,
+    possMod,
+    tempoMod,
+    roleDetails: scored,
+    summaryLine: summaryParts.join("; ")
+  };
+}
+
 export function registerTacticsFatigueModule(__srvCtx: any) {
   Object.defineProperties(__srvCtx, {
     CANON_POSES: { enumerable: true, configurable: true, get: () => CANON_POSES },
@@ -19,7 +381,9 @@ export function registerTacticsFatigueModule(__srvCtx: any) {
     buildOutfieldLineSlots: { enumerable: true, configurable: true, get: () => buildOutfieldLineSlots },
     buildUser: { enumerable: true, configurable: true, get: () => buildUser },
     cardLine: { enumerable: true, configurable: true, get: () => cardLine },
+    classifyStaffDomains: { enumerable: true, configurable: true, get: () => classifyStaffDomains },
     computePlayerFatigue: { enumerable: true, configurable: true, get: () => computePlayerFatigue },
+    computeStaffTeamImpact: { enumerable: true, configurable: true, get: () => computeStaffTeamImpact },
     evaluateSinglePositionFit: { enumerable: true, configurable: true, get: () => evaluateSinglePositionFit },
     fatText: { enumerable: true, configurable: true, get: () => fatText },
     lineText: { enumerable: true, configurable: true, get: () => lineText },
@@ -32,6 +396,7 @@ export function registerTacticsFatigueModule(__srvCtx: any) {
     playerPositions: { enumerable: true, configurable: true, get: () => playerPositions },
     recordTacticSnapshot: { enumerable: true, configurable: true, get: () => recordTacticSnapshot },
     sanitizeTacticalTextForSim: { enumerable: true, configurable: true, get: () => sanitizeTacticalTextForSim },
+    scoreStaffSpecialist: { enumerable: true, configurable: true, get: () => scoreStaffSpecialist },
     sideDisplayName: { enumerable: true, configurable: true, get: () => sideDisplayName },
   });
 
@@ -616,10 +981,39 @@ function teamStatsSummary(tid, comp, leagueCompId?: string) {
   return res.trim() || "\u0421\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043A\u0430 \u0441\u0435\u0437\u043E\u043D\u0430 \u043D\u0430\u043A\u0430\u043F\u043B\u0438\u0432\u0430\u0435\u0442\u0441\u044F (\u043F\u0435\u0440\u0432\u044B\u0435 \u0442\u0443\u0440\u044B \u0447\u0435\u043C\u043F\u0438\u043E\u043D\u0430\u0442\u0430).";
 }
 
-function staffSummary(tid) {
-  const staff = __srvCtx.getStaffForTeam(tid);
-  if (!staff.length) return "\u043D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445 \u043E \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u043D\u043E\u043C \u0448\u0442\u0430\u0431\u0435";
-  return staff.slice(0, 4).map((s) => `${s.roleTitle || s.role}: ${s.name}`).join("; ");
+function staffSummary(tid, opts?: { coach?: any; bannedNames?: any }) {
+  const staff = typeof __srvCtx.getStaffForTeam === "function" ? __srvCtx.getStaffForTeam(tid) : [];
+  const coach = opts?.coach || (typeof __srvCtx.getCoachForTeam === "function" ? __srvCtx.getCoachForTeam(tid) : null);
+  const customRoles = Array.isArray(__srvCtx.db?.staffRoles) ? __srvCtx.db.staffRoles.filter((r: any) => r && r.teamId === tid) : [];
+  const impact = computeStaffTeamImpact(
+    { coach, staff, bannedNames: opts?.bannedNames, customRoles },
+    { db: __srvCtx.db }
+  );
+  const detailByRoleName = new Map<string, any>(
+    (impact.roleDetails || []).map((d: any) => [`${d.role}|${d.name}`, d])
+  );
+  const assistants = staff.filter((s: any) => s && s.role !== "head");
+  if (!assistants.length && (!staff.length)) {
+    return impact.staffCount ? impact.summaryLine : "нет данных о расширенном штабе";
+  }
+  const lines = assistants.map((s: any) => {
+    const rm = customRoles.find((r: any) => r.id === s.role) || __srvCtx.STAFF_ROLES?.[s.role];
+    const roleTitle = s.roleTitle || rm?.title || s.role;
+    const sc = detailByRoleName.get(`${s.role}|${s.name}`);
+    const attrs = [
+      Number(s.age) > 0 ? `${s.age} л.` : "",
+      s.nationality || "",
+      sc?.effRating ? `уровень ${sc.effRating}/100` : "",
+      sc?.isBanned ? "ДИСКВАЛИФИКАЦИЯ" : ""
+    ].filter(Boolean);
+    const notes = [
+      s.specialty ? `специализация: ${String(s.specialty).slice(0, 140)}` : "",
+      s.brief ? `установка клуба: ${String(s.brief).slice(0, 140)}` : "",
+      s.bio ? `досье: ${String(s.bio).slice(0, 160)}` : ""
+    ].filter(Boolean);
+    return `${roleTitle}: ${s.name}${attrs.length ? ` (${attrs.join(", ")})` : ""}${notes.length ? ` — ${notes.join("; ")}` : ""}`;
+  });
+  return lines.join(" | ");
 }
 
 function estimateHistoricalEnergySpent(ps: any, p: any, fxObj: any) {
@@ -653,9 +1047,13 @@ function computePlayerFatigue(tid: string, f: any) {
   const teamRecent14Count = recent14.filter((x) => x.home === tid || x.away === tid).length;
 
   const staff = typeof __srvCtx.getStaffForTeam === "function" ? __srvCtx.getStaffForTeam(tid) : [];
-  const hasFit = staff.some((s: any) => s.role === "fitness");
-  const hasDoc = staff.some((s: any) => s.role === "doctor");
-  const staffRecBonus = (hasFit ? 0.8 : 0) + (hasDoc ? 0.7 : 0);
+  const coach = typeof __srvCtx.getCoachForTeam === "function" ? __srvCtx.getCoachForTeam(tid) : null;
+  const banned = typeof __srvCtx.bannedStaffText === "function" ? __srvCtx.bannedStaffText(tid, f?.comp) : [];
+  const staffImpact = computeStaffTeamImpact(
+    { coach, staff, bannedNames: banned },
+    { db: __srvCtx.db }
+  );
+  const staffRecBonus = staffImpact.recoveryPerDayBonus;
 
   const awayTravelImpact = f?.id ? getAwayLogisticsMatchImpact(__srvCtx.getLogisticsCtx(), f, tid) : null;
 
@@ -666,7 +1064,7 @@ function computePlayerFatigue(tid: string, f: any) {
     const pAge = pObj?.born ? __srvCtx.age(pObj.born) : 25;
     const ageRecMod = isGk ? 0 : pAge <= 23 ? 1.0 : pAge >= 34 ? -1.5 : pAge >= 31 ? -0.7 : 0;
     const campBonus = getPlayerCampMatchBonus(__srvCtx.db, tid, pid, matchDate);
-    const recoveryPerDay = isGk ? 24 : __srvCtx.clamp(10.0 + ageRecMod + staffRecBonus + campBonus.recoveryBoost, 7.5, 14.5);
+    const recoveryPerDay = isGk ? 24 : __srvCtx.clamp(10.0 + ageRecMod + staffRecBonus + campBonus.recoveryBoost, 7.5, 15.2);
 
     let energy = 100;
     let prevDate: string | null = null;
@@ -1047,11 +1445,15 @@ async function buildCtx(f) {
     home: teamStatsSummary(f.home, f.comp, lpH.compId),
     away: teamStatsSummary(f.away, f.comp, lpA.compId)
   };
-  ctx.staff = {
-    home: staffSummary(f.home),
-    away: staffSummary(f.away)
-  };
   ctx.staffBans = { home: __srvCtx.bannedStaffText(f.home, f.comp), away: __srvCtx.bannedStaffText(f.away, f.comp) };
+  ctx.staffImpact = {
+    home: computeStaffTeamImpact({ coach: cH, staff: sH, bannedNames: ctx.staffBans.home }, { db: __srvCtx.db }),
+    away: computeStaffTeamImpact({ coach: cA, staff: sA, bannedNames: ctx.staffBans.away }, { db: __srvCtx.db })
+  };
+  ctx.staff = {
+    home: staffSummary(f.home, { coach: cH, bannedNames: ctx.staffBans.home }),
+    away: staffSummary(f.away, { coach: cA, bannedNames: ctx.staffBans.away })
+  };
   const supportsVar = __srvCtx.fixtureSupportsVar(f);
   ctx.supportsVar = supportsVar;
   if (!f.refereeName && __srvCtx.isRefereeManagedComp(f)) {
@@ -1299,19 +1701,22 @@ function buildUser(ctx, a, b, st, issues, mode = "full", partInfo?: { partNum: n
   };
   const cInfo = (s) => {
     const c = ctx.coaches[s];
-    const staffNote = ctx.staff?.[s] && ctx.staff[s] !== "\u043D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445 \u043E \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u043D\u043E\u043C \u0448\u0442\u0430\u0431\u0435" ? ` \u0422\u0440\u0435\u043D\u0435\u0440\u0441\u043A\u0438\u0439 \u0448\u0442\u0430\u0431: ${ctx.staff[s]}.` : "";
+    const staffImpactS = ctx.staffImpact?.[s] || computeStaffTeamImpact({ coach: c?.coach, staff: c?.staff, bannedNames: ctx.staffBans?.[s] });
+    const staffNote = ctx.staff?.[s] && ctx.staff[s] !== "\u043D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445 \u043E \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u043D\u043E\u043C \u0448\u0442\u0430\u0431\u0435" ? ` Полный тренерский штаб: ${ctx.staff[s]}.` : "";
+    const impactNote = staffImpactS?.summaryLine ? ` Вклад штаба в подготовку: ${staffImpactS.summaryLine}.` : "";
     const metaParts = [
-      c.coach.nationality || "",
-      Number(c.coach.age) > 0 ? `${c.coach.age} лет` : "",
-      (c.coach.styleTitle || c.coach.style) ? `философия: ${c.coach.styleTitle || c.coach.style}` : ""
+      c.coach?.nationality || "",
+      Number(c.coach?.age) > 0 ? `${c.coach.age} лет` : "",
+      staffImpactS?.headRating ? `рейтинг ${staffImpactS.headRating}/100` : "",
+      (c.coach?.styleTitle || c.coach?.style) ? `философия: ${c.coach.styleTitle || c.coach.style}` : ""
     ].filter(Boolean);
     const tailParts = [
-      c.coach.temperament ? `Характер на бровке: ${c.coach.temperament}.` : "",
-      c.coach.favoriteFormation ? `Любимая схема: ${c.coach.favoriteFormation}.` : "",
-      c.coach.quote ? `Цитата: ${c.coach.quote}.` : "",
-      c.coach.styleDesc ? `Досье: ${String(c.coach.styleDesc).slice(0, 320)}.` : ""
+      c.coach?.temperament ? `Характер на бровке: ${c.coach.temperament}.` : "",
+      c.coach?.favoriteFormation ? `Любимая схема: ${c.coach.favoriteFormation}.` : "",
+      c.coach?.quote ? `Цитата: ${c.coach.quote}.` : "",
+      c.coach?.styleDesc ? `Досье: ${String(c.coach.styleDesc).slice(0, 320)}.` : ""
     ].filter(Boolean);
-    return `${c.coach.name}${metaParts.length ? ` (${metaParts.join(", ")})` : ""}.${tailParts.length ? " " + tailParts.join(" ") : ""}${staffNote}`;
+    return `${c.coach?.name || "Не назначен"}${metaParts.length ? ` (${metaParts.join(", ")})` : ""}.${tailParts.length ? " " + tailParts.join(" ") : ""}${staffNote}${impactNote}`;
   };
   const supportsVar = ctx.supportsVar !== undefined ? !!ctx.supportsVar : !!ctx.refereeCrew?.var;
   const refInfo = () => {
@@ -1608,7 +2013,7 @@ ${refInfo()}
   u += `5. \u0413\u041B\u0410\u0412\u041D\u042B\u0415 \u0422\u0420\u0415\u041D\u0415\u0420\u042B \u0418 \u0428\u0422\u0410\u0411:
 - ${H}: ${cInfo("home")}
 - ${A}: ${cInfo("away")}
-- \u0412\u041B\u0418\u042F\u041D\u0418\u0415 \u0422\u0420\u0415\u041D\u0415\u0420\u041E\u0412 \u0418 \u0428\u0422\u0410\u0411\u0410 \u041D\u0410 \u041C\u0410\u0422\u0427: \u0427\u0435\u043C \u0432\u044B\u0448\u0435 \u0443\u0440\u043E\u0432\u0435\u043D\u044C \u0433\u043B\u0430\u0432\u043D\u043E\u0433\u043E \u0442\u0440\u0435\u043D\u0435\u0440\u0430 \u0438 \u0442\u0440\u0435\u043D\u0435\u0440\u0441\u043A\u043E\u0433\u043E \u0448\u0442\u0430\u0431\u0430 (\u0430\u0441\u0441\u0438\u0441\u0442\u0435\u043D\u0442, \u0444\u0438\u0437\u043F\u043E\u0434\u0433\u043E\u0442\u043E\u0432\u043A\u0430, \u0442\u0440\u0435\u043D\u0435\u0440 \u0432\u0440\u0430\u0442\u0430\u0440\u0435\u0439, \u0430\u043D\u0430\u043B\u0438\u0442\u0438\u043A, \u0432\u0440\u0430\u0447\u0438), \u0442\u0435\u043C \u043A\u0430\u0447\u0435\u0441\u0442\u0432\u0435\u043D\u043D\u0435\u0435 \u043F\u043E\u0434\u0433\u043E\u0442\u043E\u0432\u043B\u0435\u043D\u0430 \u043A\u043E\u043C\u0430\u043D\u0434\u0430, \u0442\u0435\u043C \u0432\u044B\u0448\u0435 \u043A\u043E\u043C\u0430\u043D\u0434\u043D\u0430\u044F \u0441\u043A\u043E\u0440\u043E\u0441\u0442\u044C, \u043B\u0443\u0447\u0448\u0435 \u0440\u0435\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F \u043C\u043E\u043C\u0435\u043D\u0442\u043E\u0432 \u0438 \u0441\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u043E\u0432, \u0430 \u0442\u0430\u043A\u0436\u0435 \u0432\u044B\u043D\u043E\u0441\u043B\u0438\u0432\u043E\u0441\u0442\u044C \u0432\u043E 2-\u043C \u0442\u0430\u0439\u043C\u0435 (\u043C\u0438\u043D\u0443\u0442\u044B 70\u201390). \u041F\u0440\u0438 \u0441\u043B\u0430\u0431\u043E\u043C \u0438\u043B\u0438 \u043D\u0435\u0434\u043E\u0443\u043A\u043E\u043C\u043F\u043B\u0435\u043A\u0442\u043E\u0432\u0430\u043D\u043D\u043E\u043C \u0448\u0442\u0430\u0431\u0435 \u043A\u043E\u043C\u0430\u043D\u0434\u0430 \u0431\u044B\u0441\u0442\u0440\u0435\u0435 \u0432\u044B\u0434\u044B\u0445\u0430\u0435\u0442\u0441\u044F \u0438 \u0434\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442 \u043B\u044F\u043F\u044B \u0432 \u043A\u043E\u043D\u0446\u043E\u0432\u043A\u0430\u0445!
+- ВЛИЯНИЕ ТРЕНЕРОВ И КАЖДОГО СПЕЦИАЛИСТА ШТАБА НА МАТЧ: учитывай конкретный уровень, досье и специализацию КАЖДОГО члена штаба — главного тренера, ассистента, тренера вратарей (реакция голкипера, выходы, отражение ударов), тренера по стандартам (угловые, штрафные, ауты и защита при них), тренера по атаке (реализация моментов и движение в штрафной), аналитика и скаута (подстройка под соперника, контроль мяча, просчёт перестановок), тренера по физподготовке и врача (интенсивность прессинга и свежесть на 70–90 минутах), а также любые дополнительные должности клуба (психолог, видеоаналитик, реабилитолог и др.). Сильный и профильный штаб даёт осязаемое преимущество в своих компонентах игры, а отсутствие тренера или дисквалификация специалиста снижает управляемость!
 - ПОВЕДЕНИЕ У БРОВКИ И НА СКАМЕЙКЕ: если главный тренер (особенно вспыльчивый), представитель штаба или игрок на скамейке запасных теряет контроль и ругается с резервным арбитром (${ctx.refereeCrew?.fourth || "резервный судья"}), выходит из технической зоны или срывает рестарт игры, судья изредка может показать им карточку (для тренера/штаба — "person" + "role": "head"|"staff", "players": []; для невышедшего запасного — "players": ["Точное Имя со скамейки"]). Но такие карточки — редкость!
 `;
   if (ctx.psychology?.home?.promptSummary || ctx.psychology?.away?.promptSummary) {

@@ -1,4 +1,5 @@
 import type { Express, Response } from "express";
+import { checkBankSpendingLimit } from "./server_club_bank.ts";
 
 export type CampSeasonType = "winter" | "summer";
 export type CampTransportMode =
@@ -3539,6 +3540,10 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
         );
       }
 
+      if (req.me?.role !== "admin") {
+        const limCheck = checkBankSpendingLimit(db, tid, "logistics", q.totalCost);
+        if (!limCheck.ok) return ctx.fail(res, limCheck.error, 400);
+      }
       const curBudget = Number(t.budget || 0);
       if (curBudget < q.totalCost) {
         return ctx.fail(
@@ -3648,6 +3653,10 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
         excludedPlayers: req.body?.excludedPlayers,
       });
       const deltaCost = q.totalCost - Number(camp.paidAmount || camp.totalCost || 0);
+      if (deltaCost > 0 && req.me?.role !== "admin") {
+        const limCheck = checkBankSpendingLimit(db, tid, "logistics", q.totalCost);
+        if (!limCheck.ok) return ctx.fail(res, limCheck.error, 400);
+      }
       const curBudget = Number(t.budget || 0);
       if (deltaCost > 0 && curBudget < deltaCost) {
         return ctx.fail(
@@ -3784,6 +3793,10 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
       const q = quoteTournamentTravel(ctx, trn, tid, req.body || {});
       const prevPaid = Number(inv.travelPlan?.paidAmount || 0);
       const deltaCost = q.totalCost - prevPaid;
+      if (deltaCost > 0 && req.me?.role !== "admin") {
+        const limCheck = checkBankSpendingLimit(db, tid, "logistics", q.totalCost);
+        if (!limCheck.ok) return ctx.fail(res, limCheck.error, 400);
+      }
       const curBudget = Number(t.budget || 0);
       if (deltaCost > 0 && curBudget < deltaCost) {
         return ctx.fail(

@@ -75,6 +75,7 @@ var ARRAYS = [
   { key: "foreignOffers", table: "foreign_offers", cols: [gen("status", "status")] },
   { key: "staffOffers", table: "staff_offers", cols: [gen("status", "status")] },
   { key: "coachRequests", table: "coach_requests", cols: [gen("status", "status")] },
+  { key: "squadEditRequests", table: "squad_edit_requests", cols: [gen("status", "status")] },
   { key: "staffRoles", table: "staff_roles" },
   { key: "friendlyRequests", table: "friendly_requests", cols: [gen("status", "status")] }
 ];
@@ -863,6 +864,7 @@ function emptyDb() {
     staff: [],
     staffOffers: [],
     coachRequests: [],
+    squadEditRequests: [],
     staffRoles: [],
     coaches: {},
     referees: [],
@@ -931,7 +933,7 @@ function load() {
     __srvCtx.db.settings.aiLead240Migrated = true;
   }
   __srvCtx.db.settings.chunks = 2;
-  for (const k of ["comps", "teams", "stadiums", "players", "fixtures", "derbies", "transfers", "llmlog", "tournaments", "transferRequests", "budgetHistory", "clubNotifications", "clubWatchlist", "clubCoachWatchlist", "staffOffers", "coachRequests", "staffRoles"]) {
+  for (const k of ["comps", "teams", "stadiums", "players", "fixtures", "derbies", "transfers", "llmlog", "tournaments", "transferRequests", "budgetHistory", "clubNotifications", "clubWatchlist", "clubCoachWatchlist", "staffOffers", "coachRequests", "squadEditRequests", "staffRoles"]) {
     if (!Array.isArray(__srvCtx.db[k])) __srvCtx.db[k] = [];
   }
   for (const defComp of __srvCtx.COMPS) {

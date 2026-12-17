@@ -440,7 +440,11 @@ async function pgClub(app: any) {
       </div>${__cliCtx.formatClientLoanStatsHtml(p)}`;
     };
 
+    const pendingSreqList = Array.isArray(c.squadEditRequests?.pending) ? c.squadEditRequests.pending : [];
+    const pendingSreqByKey = new Map<string, any>(pendingSreqList.map((r: any) => [`${r.playerId}:${r.kind}`, r]));
     const renderPlayerRow = (p: any, mode: any) => {
+      const pendingPosReq = pendingSreqByKey.get(`${p.id}:positions`);
+      const pendingNatReq = pendingSreqByKey.get(`${p.id}:nation`);
       const leg = __cliCtx.resolveLegionBadge(p);
       const legTag = `<span class="tag" style="${leg.tagClass === 'legion' ? 'background:#fee2e2;color:#991b1b;border-color:#fca5a5' : (leg.tagClass === 'eaeu' ? 'background:#f0fdf4;color:#166534;border-color:#bbf7d0' : 'background:#eff6ff;color:#1e40af;border-color:#bfdbfe')}" title="${__cliCtx.e(leg.details || '')}">${__cliCtx.e(leg.label)}</span>`;
       const pRoleTags = Object.keys(roleShort).filter((k: any) => clubRoles[k] === p.id).map((k: any) => `<span class="tag" style="font-size:10px;background:#fef3c7;color:#92400e;border-color:#fcd34d;margin-left:4px">${roleShort[k]}</span>`).join('');
@@ -497,9 +501,9 @@ async function pgClub(app: any) {
           ${(p.mandatoryBuyoutOnRplRetention || p.mandatoryBuyout) ? `<div class="small" style="color:#b45309;font-weight:600">🛡️ Обязат. выкуп: ${__cliCtx.e(p.buyoutFee || '€8.0M')} (${__cliCtx.e(p.loanCondition || 'при сохранении прописки в РПЛ')})</div>` : ''}
           ${p.sellOnPercent ? `<div class="small" style="color:#7c3aed;font-weight:600">🏷️ Sell-on clause ${p.sellOnPercent}% (${__cliCtx.e(p.sellOnClubName || 'бывшему клубу')})</div>` : ''}
         </td>
-        <td><div class="row" style="gap:4px;align-items:center;justify-content:center;flex-wrap:nowrap">${__cliCtx.clientPosBadgeHtml(p)}<button type="button" class="btn alt sm" data-edit-pos="${p.id}" title="Настроить до 3 позиций игрока" style="padding:2px 6px;min-height:0;font-size:11px">✏️</button></div></td>
+        <td><div class="row" style="gap:4px;align-items:center;justify-content:center;flex-wrap:nowrap">${__cliCtx.clientPosBadgeHtml(p)}<button type="button" class="btn alt sm" data-edit-pos="${p.id}" title="${isAdmin ? 'Настроить до 3 позиций игрока' : 'Отправить запрос администратору на смену позиций'}" style="padding:2px 6px;min-height:0;font-size:11px">✏️</button></div>${pendingPosReq ? `<div style="margin-top:3px"><span class="tag sm" style="background:#fffbeb;color:#92400e;border-color:#fcd34d;font-size:10.5px">⏳ Запрос: ${__cliCtx.e([pendingPosReq.nextPos, ...(pendingPosReq.nextAltPositions || [])].join('/'))} <button type="button" data-sreq-cancel="${__cliCtx.e(pendingPosReq.id)}" title="Отозвать запрос" style="border:0;background:transparent;color:#b45309;cursor:pointer;font-weight:800;padding:0 2px">✕</button></span></div>` : ''}</td>
         <td>${__cliCtx.age(p.born)}${__cliCtx.isBday(p.born) ? ' 🎂' : ''}</td>
-        <td class="l">${legTag}<div style="margin-top:4px"><input class="nat-edit" list="nat_list" data-pid="${p.id}" value="${__cliCtx.e(p.nation || 'Россия')}" title="Страна (гражданство) — можно изменить" style="width:145px;padding:3px 6px;font-size:12.5px;min-height:0"></div></td>
+        <td class="l">${legTag}<div style="margin-top:4px"><input class="nat-edit" list="nat_list" data-pid="${p.id}" value="${__cliCtx.e(p.nation || 'Россия')}" title="${isAdmin ? 'Страна (гражданство) — можно изменить' : 'Запросить смену гражданства через одобрение администратора'}" style="width:145px;padding:3px 6px;font-size:12.5px;min-height:0"></div>${pendingNatReq ? `<div style="margin-top:3px"><span class="tag sm" style="background:#fffbeb;color:#92400e;border-color:#fcd34d;font-size:10.5px">⏳ Запрос: ${__cliCtx.e(pendingNatReq.nextNation)} <button type="button" data-sreq-cancel="${__cliCtx.e(pendingNatReq.id)}" title="Отозвать запрос" style="border:0;background:transparent;color:#b45309;cursor:pointer;font-weight:800;padding:0 2px">✕</button></span></div>` : ''}</td>
         <td class="l">${moodCell}</td>
         ${isAdmin ? `<td class="l muted small" style="white-space:normal;max-width:260px">${__cliCtx.e(p.style)}</td>` : ''}
         <td class="l" ${isAdmin ? 'style="white-space:normal;min-width:165px"' : ''}>${statusCell}</td>
@@ -823,9 +827,20 @@ async function pgClub(app: any) {
         const v = inp.value.trim();
         if (!v || v === orig) { inp.value = orig; return; }
         const r = await __cliCtx.act(() => __cliCtx.api('/club/squad/nation', withT({ playerId: inp.dataset.pid, nation: v })));
-        if (r) __cliCtx.toast('Страна изменена: ' + r.nation);
+        if (r) {
+          __cliCtx.toast(r.message || (r.pendingApproval ? 'Запрос на смену гражданства отправлен администратору' : ('Страна изменена: ' + r.nation)));
+        } else {
+          inp.value = orig;
+        }
         pgClub(app);
       });
+    });
+    cb.querySelectorAll('[data-sreq-cancel]').forEach((b: any) => {
+      b.onclick = async (ev: any) => {
+        ev.stopPropagation();
+        const r = await __cliCtx.act(() => __cliCtx.api('/club/squad/edit-cancel', withT({ requestId: b.dataset.sreqCancel })), (x: any) => x.message || 'Запрос отозван');
+        if (r) pgClub(app);
+      };
     });
 
     const allClubPlayersMap = Object.fromEntries([...(c.roster || []), ...(c.squad || [])].map((pl: any) => [pl.id, pl]));
@@ -919,12 +934,13 @@ async function pgClub(app: any) {
         let selectedAlts = new Set(__cliCtx.clientPlayerPositions(pl).slice(1));
         __cliCtx.modal(`<h3>🧭 Позиции игрока: ${__cliCtx.e(pl.name)}</h3>
           <p class="small muted" style="margin:0 0 10px">Укажите основную позицию и до 2 дополнительных (всего до 3 позиций). На всех выбранных позициях игрок выступает в схеме без штрафа.</p>
+          ${!isAdmin ? '<div class="small" style="margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e">⏳ Запрос на изменение позиций отправляется администратору и вступит в силу после одобрения.</div>' : ''}
           <label>Основная позиция</label>
           <select id="cp_pos">${primOpts}</select>
           <label style="margin-top:10px">Дополнительные позиции (до 2)</label>
           <div id="cp_alts" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px"></div>
           <div class="row sp" style="gap:8px;margin-top:12px">
-            <button type="button" class="btn" id="cp_save">Сохранить</button>
+            <button type="button" class="btn" id="cp_save">${isAdmin ? 'Сохранить' : 'Отправить запрос админу'}</button>
             <button type="button" class="btn alt" id="cp_cancel">Отмена</button>
           </div>`, (m: any) => {
           const posSel = m.querySelector('#cp_pos');
@@ -953,7 +969,10 @@ async function pgClub(app: any) {
           posSel.onchange = renderAlts;
           m.querySelector('#cp_cancel').onclick = () => m.remove();
           m.querySelector('#cp_save').onclick = async () => {
-            const r = await __cliCtx.act(() => __cliCtx.api('/club/squad/positions', withT({ playerId: pl.id, pos: posSel.value, altPositions: [...selectedAlts] })), 'Позиции обновлены');
+            const r = await __cliCtx.act(
+              () => __cliCtx.api('/club/squad/positions', withT({ playerId: pl.id, pos: posSel.value, altPositions: [...selectedAlts] })),
+              (x: any) => x.message || (x.pendingApproval ? 'Запрос на изменение позиций отправлен администратору' : 'Позиции обновлены')
+            );
             if (r) { m.remove(); pgClub(app); }
           };
         });
@@ -1278,7 +1297,7 @@ async function pgClub(app: any) {
     <div class="panel">
       <details>
         <summary style="cursor:pointer;font-weight:700">➕ Создать свою должность в штабе</summary>
-        <p class="muted small" style="margin:6px 0">Например: скаут, психолог, аналитик, тренер по видеоразбору. Должность по желанию — на допуск к матчам она не влияет, но попадает в карточку штаба и в трансляции. Затем назначьте на неё специалиста.</p>
+        <p class="muted small" style="margin:6px 0">Например: скаут, психолог, видеоаналитик, реабилитолог. Профильный специалист на любой должности влияет на командное восстановление, подготовку к сопернику, расчёты движка и отображается в трансляциях.</p>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <div style="flex:0.4;min-width:60px"><label class="small muted">Значок</label><input id="nr_icon" maxlength="4" placeholder="🔍" style="width:100%"></div>
           <div style="flex:2;min-width:200px"><label class="small muted">Название должности</label><input id="nr_title" maxlength="50" placeholder="Напр. Главный скаут" style="width:100%"></div>
@@ -1298,10 +1317,13 @@ async function pgClub(app: any) {
         <div style="flex:1;min-width:220px">
           <button type="button" data-coach-stats="${__cliCtx.e(x.member.id)}" title="Открыть досье и статистику" style="background:none;border:0;padding:0;margin:0;text-align:left;cursor:pointer;font-size:15px;font-weight:700;color:var(--deep);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px">${__cliCtx.e(x.member.name)}</button>
           <span class="muted small"> ${x.member.age ? '· ' + x.member.age + ' лет' : ''}${x.member.nationality ? ' · ' + __cliCtx.e(x.member.nationality) : ''}</span>
+          ${x.member.effRating ? `<span class="tag" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe;margin-left:6px" title="Влияние специалиста на подготовку и матчи">⭐ Уровень ${x.member.effRating}/100</span>` : ''}
           ${x.member.pending ? '<span class="tag" style="background:#fef9c3;color:#854d0e;border-color:#fde047;margin-left:6px">ждёт портрета от администратора</span>' : '<span class="tag" style="background:#dcfce7;color:#166534;border-color:#bbf7d0;margin-left:6px">портрет готов</span>'}
           ${x.member.discipline?.banLeft > 0 ? `<span class="tag" style="background:#fee2e2;color:#991b1b;border-color:#fca5a5;margin-left:6px" title="${__cliCtx.e(x.member.discipline.reason || 'Дисквалификация')}">🟥 Дискв. (${x.member.discipline.banLeft})</span>` : ''}
           ${x.member.discipline?.yc > 0 ? `<span class="tag" style="background:#fef9c3;color:#854d0e;border-color:#fde047;margin-left:6px">🟨 ${x.member.discipline.yc}</span>` : ''}
+          ${x.member.specialty ? `<div class="small" style="margin-top:3px;color:#334155">🎯 ${__cliCtx.e(x.member.specialty)}</div>` : ''}
           ${x.member.bio ? `<div class="small muted" style="margin-top:3px">${__cliCtx.e(x.member.bio)}</div>` : (x.member.brief ? `<div class="small muted" style="margin-top:3px">📝 ${__cliCtx.e(x.member.brief)}</div>` : '')}
+          ${Array.isArray(x.member.focusLabels) && x.member.focusLabels.length ? `<div class="small muted" style="margin-top:3px">Влияние на матч: ${x.member.focusLabels.map((fl: string) => `<span class="tag sm" style="margin-right:4px">${__cliCtx.e(fl)}</span>`).join('')}</div>` : ''}
         </div>
         <button type="button" class="btn sm warn sdismiss" data-member-name="${__cliCtx.e(x.member.name)}" data-role-title="${__cliCtx.e(x.title)}" title="Отправить в отставку (-€100 000)">🚪 Отправить в отставку</button>
       </div>`

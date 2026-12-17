@@ -22,6 +22,7 @@ export interface ClubBankState {
     transfers: number;
     logistics: number;
     bonuses: number;
+    stadium: number;
   };
   goals: ClubBankGoal[];
   notes: Record<string, string>;
@@ -57,6 +58,7 @@ export function ensureClubBankStore(db: any, teamId: string): ClubBankState {
         transfers: 10_000_000,
         logistics: 500_000,
         bonuses: 1_500_000,
+        stadium: 1_000_000,
       },
       goals: [],
       notes: {},
@@ -67,11 +69,12 @@ export function ensureClubBankStore(db: any, teamId: string): ClubBankState {
   if (!VALID_CURRENCIES.has(st.currency)) st.currency = "EUR";
   st.hideBalance = !!st.hideBalance;
   if (!st.spendingLimits || typeof st.spendingLimits !== "object") {
-    st.spendingLimits = { transfers: 10_000_000, logistics: 500_000, bonuses: 1_500_000 };
+    st.spendingLimits = { transfers: 10_000_000, logistics: 500_000, bonuses: 1_500_000, stadium: 1_000_000 };
   }
   st.spendingLimits.transfers = Math.max(0, Number(st.spendingLimits.transfers || 0));
   st.spendingLimits.logistics = Math.max(0, Number(st.spendingLimits.logistics || 0));
   st.spendingLimits.bonuses = Math.max(0, Number(st.spendingLimits.bonuses || 0));
+  st.spendingLimits.stadium = st.spendingLimits.stadium !== undefined ? Math.max(0, Number(st.spendingLimits.stadium || 0)) : 1_000_000;
   if (!Array.isArray(st.goals)) st.goals = [];
   if (!st.notes || typeof st.notes !== "object") st.notes = {};
   return st as ClubBankState;
@@ -80,7 +83,7 @@ export function ensureClubBankStore(db: any, teamId: string): ClubBankState {
 export function checkBankSpendingLimit(
   db: any,
   teamId: string,
-  category: "transfers" | "logistics" | "bonuses",
+  category: "transfers" | "logistics" | "bonuses" | "stadium",
   amountEur: number
 ): { ok: true } | { ok: false; error: string; limit: number; amount: number } {
   if (!db || !teamId || !Number.isFinite(amountEur) || amountEur <= 0) return { ok: true };
@@ -90,10 +93,11 @@ export function checkBankSpendingLimit(
   if (limit <= 0) return { ok: true };
   const roundedAmt = Math.round(amountEur);
   if (roundedAmt > limit) {
-    const labels: Record<"transfers" | "logistics" | "bonuses", string> = {
+    const labels: Record<"transfers" | "logistics" | "bonuses" | "stadium", string> = {
       transfers: "на трансфер/компенсацию",
-      logistics: "на выездную логистику",
+      logistics: "на выездную логистику и сборы",
       bonuses: "на премиальные за матч",
+      stadium: "на стадион, шоу и акции",
     };
     return {
       ok: false,
@@ -149,7 +153,7 @@ export function classifyTxCategory(h: any): TxCategoryKey {
   if (t.includes("prize") || lbl.includes("приз")) {
     return "prizes";
   }
-  if (t.includes("stadium_") || lbl.includes("билеты") || lbl.includes("стадион")) {
+  if (t.includes("stadium_") || t.includes("community_activity") || lbl.includes("билеты") || lbl.includes("стадион") || lbl.includes("обществом")) {
     return "stadium";
   }
   if (t.includes("match_bonus") || lbl.includes("преми")) {
@@ -499,6 +503,9 @@ export function registerClubBankRoutes(app: Express, ctx: ClubBankContext) {
         }
         if (spendingLimits.bonuses !== undefined) {
           st.spendingLimits.bonuses = Math.max(0, Math.round(Number(spendingLimits.bonuses) || 0));
+        }
+        if (spendingLimits.stadium !== undefined) {
+          st.spendingLimits.stadium = Math.max(0, Math.round(Number(spendingLimits.stadium) || 0));
         }
       }
 

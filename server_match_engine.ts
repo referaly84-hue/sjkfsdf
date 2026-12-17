@@ -11,6 +11,7 @@ import { updateMoraleAfterMatch } from "./server_player_morale.ts";
 import { updateRelationshipsAfterMatch } from "./server_relationships.ts";
 import { saveFixtureStadiumAiEvalFromMatch, settleMatchdayStadium } from "./server_stadium_activities.ts";
 import { auditAiMatchRepetition, buildDisciplinaryProfile, buildRefereeControversyPlan, buildVarPauseCommentaryBeat as buildRichVarBeat, diversifyMatchEvents, inflectRuClub, inflectRuPerson, pickCommentatorPassLine, pickFallbackAttackEventText, pickRealisticFoulLine, resolveMatchCommentatorBooth } from "./src/broadcast_engine.ts";
+import { computeStaffTeamImpact } from "./server_tactics_fatigue.ts";
 import crypto2 from "crypto";
 
 export function registerMatchEngineModule(__srvCtx: any) {
@@ -1935,7 +1936,13 @@ function computeLightMatchProfile(ctx: any) {
       }
     }
     const coach = ctx?.coaches?.[s]?.coach;
-    const coachBonus = coach?.name && !String(coach?.id || "").startsWith("none_") ? 0.2 : 0;
+    const staffList = Array.isArray(ctx?.coaches?.[s]?.staff) ? ctx.coaches[s].staff : [];
+    const staffImpact = ctx?.staffImpact?.[s] || computeStaffTeamImpact({
+      coach,
+      staff: staffList,
+      bannedNames: ctx?.staffBans?.[s]
+    }, { db: __srvCtx.db });
+    const coachBonus = Number(staffImpact?.powerMod || 0);
     const logImpact = ctx?.awayLogistics?.[s];
     const logPowerMod = logImpact?.isAwayTravel ? Number(logImpact.powerMod || 0) : 0;
     const bonusImpact = ctx?.matchBonuses?.[s];
@@ -1946,11 +1953,12 @@ function computeLightMatchProfile(ctx: any) {
     const effPow = basePow - Math.min(6, fitPen * 0.65) - Math.min(5, fatPen * 0.6) + formBonus + coachBonus + logPowerMod + bonusPowerMod + psyPowerMod;
     return {
       pow: +effPow.toFixed(1),
-      att: +(attPow + (bonusImpact?.attackMod || 0) * 8 + (psyImpact?.attMod || 0) * 8 + tacMod.attackMod * 6).toFixed(1),
-      def: +(defPow + (bonusImpact?.defenseMod || 0) * 8 + (psyImpact?.defMod || 0) * 8 + tacMod.defenseMod * 6).toFixed(1),
+      att: +(attPow + (staffImpact?.attMod || 0) * 8 + (bonusImpact?.attackMod || 0) * 8 + (psyImpact?.attMod || 0) * 8 + tacMod.attackMod * 6).toFixed(1),
+      def: +(defPow + (staffImpact?.defMod || 0) * 8 + (bonusImpact?.defenseMod || 0) * 8 + (psyImpact?.defMod || 0) * 8 + tacMod.defenseMod * 6).toFixed(1),
       fitPen,
       fatPen,
-      tacMod
+      tacMod,
+      staffImpact
     };
   };
 
@@ -1968,7 +1976,7 @@ function computeLightMatchProfile(ctx: any) {
   // Tempo & openness roll combines natural variety with coaches' tactical intentions
   const uTempo = lightRand();
   const rawTempoMod = uTempo < 0.22 ? 0.72 + lightRand() * 0.16 : uTempo > 0.78 ? 1.24 + lightRand() * 0.34 : 0.92 + lightRand() * 0.26;
-  const tempoMod = __srvCtx.clamp(rawTempoMod + mH.tacMod.tempoPush + mA.tacMod.tempoPush, 0.62, 1.65);
+  const tempoMod = __srvCtx.clamp(rawTempoMod + mH.tacMod.tempoPush + mA.tacMod.tempoPush + (mH.staffImpact?.tempoMod || 0) + (mA.staffImpact?.tempoMod || 0), 0.62, 1.65);
   const tilt = (lightRand() - 0.5) * 0.38;
 
   const mf = ctx?.matchFormat || __srvCtx.resolveMatchFormat({});
@@ -1994,7 +2002,7 @@ function computeLightMatchProfile(ctx: any) {
     else break;
   }
 
-  const tacPossDiff = mH.tacMod.possMod - mA.tacMod.possMod;
+  const tacPossDiff = mH.tacMod.possMod - mA.tacMod.possMod + ((mH.staffImpact?.possMod || 0) - (mA.staffImpact?.possMod || 0));
   const possH = __srvCtx.clamp(Math.round(50 + powDiff * 1.45 + tacPossDiff + (ctx?.neutralField ? 0 : 3) + (lightRand() - 0.5) * 14), 32, 68);
   const sotH = Math.max(targetH, targetH + Math.max(1, Math.round((Math.floor(lightRand() * 4) + (possH >= 50 ? 2 : 1)) * Math.sqrt(durFactor))));
   const sotA = Math.max(targetA, targetA + Math.max(1, Math.round((Math.floor(lightRand() * 4) + (possH < 50 ? 2 : 1)) * Math.sqrt(durFactor))));

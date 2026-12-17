@@ -23,7 +23,7 @@ async function pgAdmin(app: any) {
     ['internal', 'Внутренний турнир'],
     ['derbies', 'Дерби'],
     ['clubs', 'Клубы и логотипы'],
-    ['players', 'Игроки'],
+    ['players', `Игроки${ov.pendingSquadEditRequestsCount ? ' (' + ov.pendingSquadEditRequestsCount + ')' : ''}`],
     ['coaches', `Тренеры и штаб${ov.pendingCoachRequestsCount ? ' (' + ov.pendingCoachRequestsCount + ')' : ''}`],
     ['stadiums', `🏟️ Стадионы${ov.pendingSeasonTicketsCount ? ' (🎫 ' + ov.pendingSeasonTicketsCount + ')' : ''}`],
     ['referees', 'Судьи'],
@@ -2859,7 +2859,56 @@ async function pgAdmin(app: any) {
       return `<datalist id="f_abroad_dl">${[...names].map((n: any) => `<option value="${__cliCtx.e(n)}">`).join('')}</datalist>`;
     };
 
-    ab.innerHTML = `<div class="panel">
+    const sqReqData = await __cliCtx.api('/admin/squad-edit-requests').catch(() => ({ pending: [], history: [] }));
+    if (__cliCtx.AT !== 'players' || !isAlive()) return;
+    const pendingSqReqs = sqReqData.pending || [];
+    const historySqReqs = sqReqData.history || [];
+    const sqReqCard = (r: any) => {
+      const isNat = r.kind === 'nation';
+      const changeHtml = isNat
+        ? `гражданство: <span class="tag">${__cliCtx.e(r.prevNation || '—')}</span> → <b style="color:#0f172a">${__cliCtx.e(r.nextNation)}</b>${r.wasLegionnaire && !r.becomesLegionnaire ? ' <span class="tag" style="background:#fef2f2;color:#991b1b;border-color:#fca5a5">перестанет быть легионером</span>' : (!r.wasLegionnaire && r.becomesLegionnaire ? ' <span class="tag" style="background:#fff7ed;color:#9a3412;border-color:#fdba74">станет легионером</span>' : '')}`
+        : `позиции: <span class="tag">${__cliCtx.e([r.prevPos, ...(r.prevAltPositions || [])].filter(Boolean).join('/'))}</span> → <b style="color:#0f172a">${__cliCtx.e([r.nextPos, ...(r.nextAltPositions || [])].filter(Boolean).join('/'))}</b>`;
+      return `<div style="padding:10px 12px;border:1px solid #fcd34d;background:#fffbeb;border-radius:8px;margin-top:8px" data-sreq="${__cliCtx.e(r.id)}">
+        <div class="row sp" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+            ${r.clubLogo ? `<img class="t-logo sm" src="${r.clubLogo}" alt="">` : ''}
+            <b>${__cliCtx.e(r.clubName)}</b>
+            <span class="muted small">·</span>
+            <b style="font-size:15px;color:#0f172a">${__cliCtx.e(r.playerName)}</b>
+            <span class="small">${changeHtml}</span>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <input class="sreq-reason" placeholder="Причина отказа (если отклонить)" style="width:190px;font-size:12px">
+            <button class="btn sm sreq-ok">✅ Одобрить</button>
+            <button class="btn sm warn sreq-no">❌ Отклонить</button>
+          </div>
+        </div>
+        ${r.createdAt ? `<div class="small muted" style="margin-top:4px">Подано: ${__cliCtx.e(new Date(r.createdAt).toLocaleString('ru-RU'))}</div>` : ''}
+      </div>`;
+    };
+
+    ab.innerHTML = `<div class="panel" style="${pendingSqReqs.length ? 'border:1px solid #f59e0b;margin-bottom:12px' : 'margin-bottom:12px'}">
+      <div class="row sp" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <div>
+          <h3 style="margin:0">🛂 Заявки клубов на смену гражданства и позиций${pendingSqReqs.length ? ` (${pendingSqReqs.length})` : ''}</h3>
+          <p class="muted small" style="margin:4px 0 0">Обычные клубы не могут самостоятельно менять гражданство (натурализация / лимит легионеров) и позиции игроков — все запросы проходят модерацию администратора.</p>
+        </div>
+      </div>
+      ${pendingSqReqs.length ? pendingSqReqs.map(sqReqCard).join('') : '<p class="muted small" style="margin:8px 0 0">Новых заявок на смену гражданства или позиций нет.</p>'}
+      ${historySqReqs.length ? `
+      <details style="margin-top:10px">
+        <summary class="small muted" style="cursor:pointer">История решений по гражданству и позициям (${historySqReqs.length})</summary>
+        <div style="margin-top:6px">
+          ${historySqReqs.map((r: any) => `<div class="small" style="padding:5px 0;border-top:1px dashed var(--line)">
+            ${r.status === 'approved' ? '✅' : r.status === 'cancelled' ? '↩' : '❌'}
+            <b>${__cliCtx.e(r.clubName)}</b> · <b>${__cliCtx.e(r.playerName)}</b>:
+            ${r.kind === 'nation' ? `${__cliCtx.e(r.prevNation || '—')} → ${__cliCtx.e(r.nextNation)}` : `${__cliCtx.e([r.prevPos, ...(r.prevAltPositions || [])].filter(Boolean).join('/'))} → ${__cliCtx.e([r.nextPos, ...(r.nextAltPositions || [])].filter(Boolean).join('/'))}`}
+            <span class="muted">(${r.status === 'approved' ? 'одобрено' : r.status === 'cancelled' ? 'отозвано' : 'отклонено'}${r.rejectReason ? ': ' + __cliCtx.e(r.rejectReason) : ''})</span>
+          </div>`).join('')}
+        </div>
+      </details>` : ''}
+    </div>
+    <div class="panel">
       <div class="row sp" style="flex-wrap:wrap;gap:10px;margin-bottom:14px;background:#fef2f2;border:1.5px solid #fca5a5;padding:12px 14px;border-radius:8px">
         <div>
           <div style="font-weight:800;color:#991b1b;font-size:15px">Управление базой футболистов</div>
@@ -2883,6 +2932,19 @@ async function pgAdmin(app: any) {
         </div>
       </div>
       <div class="row"><input id="pq" value="${__cliCtx.e(__cliCtx.AP_QUERY)}" placeholder="Поиск по фамилии или зарубежному клубу" style="flex:1;min-width:200px"><select id="pt" style="max-width:270px">${buildFilterClubOpts(__cliCtx.AP_TEAM_FILT)}</select><button class="btn" id="pnew">+ Игрок</button></div><div id="plist" class="wrap" style="margin-top:10px"></div></div>`;
+
+    ab.querySelectorAll('[data-sreq]').forEach((box: any) => {
+      const requestId = box.dataset.sreq;
+      box.querySelector('.sreq-ok').onclick = async () => {
+        const r = await __cliCtx.act(() => __cliCtx.api('/admin/squad-edit-request/respond', { requestId, action: 'approve' }), (x: any) => x.message || 'Одобрено');
+        if (r) re();
+      };
+      box.querySelector('.sreq-no').onclick = async () => {
+        const reason = box.querySelector('.sreq-reason')?.value?.trim() || '';
+        const r = await __cliCtx.act(() => __cliCtx.api('/admin/squad-edit-request/respond', { requestId, action: 'reject', reason }), (x: any) => x.message || 'Отклонено');
+        if (r) re();
+      };
+    });
 
     const openMovePlayerModal = (pl: any, onMoved: any) => {
       const isPool = !pl.teamId && !!pl.abroadClub;

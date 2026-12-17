@@ -141,34 +141,12 @@ function getStaffForTeam(tid) {
 
 function sanitizeCoachForPublic(c: any) {
   if (!c || typeof c !== "object") return c;
-  return {
-    ...c,
-    style: "",
-    styleTitle: "",
-    styleDesc: "",
-    favoriteFormation: "",
-    temperament: "",
-    quote: "",
-    specialty: "",
-    bio: "",
-    brief: ""
-  };
+  return { ...c };
 }
 
 function sanitizeStaffForPublic(s: any) {
   if (!s || typeof s !== "object") return s;
-  return {
-    ...s,
-    specialty: "",
-    bio: "",
-    brief: "",
-    style: "",
-    styleTitle: "",
-    styleDesc: "",
-    favoriteFormation: "",
-    temperament: "",
-    quote: ""
-  };
+  return { ...s };
 }
 
 function sanitizePlayerCardForPublic(p: any) {
@@ -1784,6 +1762,9 @@ function staffSlots(tid) {
     const m = staff.find((x) => x.role === role) || null;
     const occ = __srvCtx.isStaffRoleOccupied(tid, role);
     const pendingChange = (__srvCtx.db.coachRequests || []).find((r) => r.clubId === tid && (r.role || "head") === role && r.status === "pending");
+    const scored = m && typeof __srvCtx.scoreStaffSpecialist === "function"
+      ? __srvCtx.scoreStaffSpecialist(m, { roleMeta: meta })
+      : null;
     return {
       role,
       title: meta.title || role,
@@ -1798,7 +1779,14 @@ function staffSlots(tid) {
         name: m.name,
         age: m.age,
         nationality: m.nationality,
+        specialty: m.specialty || "",
+        bio: m.bio || "",
         brief: m.brief || "",
+        styleTitle: m.styleTitle || m.style || "",
+        reputation: scored?.reputation || Number(m.reputation || 0) || 0,
+        effRating: scored?.effRating || 0,
+        focusLabels: scored?.focusLabels || [],
+        verified: !!m.verified,
         pending: !!m.pending,
         discipline: (() => {
           const dd = (__srvCtx.db.staffDiscipline || {})[__srvCtx.discKey(tid, m.name)];
